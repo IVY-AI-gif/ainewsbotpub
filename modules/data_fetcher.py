@@ -91,6 +91,8 @@ def _parse_entries(entries: list, limit: int) -> list[dict]:
         screen_name = user_legacy.get("screen_name", "")
         tweet_id = legacy.get("id_str", "")
 
+        quoted_text, quoted_author = _extract_quoted(tweet_result)
+
         results.append({
             "tweet_id": tweet_id,
             "text": text.strip(),
@@ -101,5 +103,32 @@ def _parse_entries(entries: list, limit: int) -> list[dict]:
             "retweet_count": legacy.get("retweet_count", 0),
             "reply_count": legacy.get("reply_count", 0),
             "created_at": legacy.get("created_at", ""),
+            "quoted_text": quoted_text,
+            "quoted_author": quoted_author,
         })
     return results
+
+
+def _extract_quoted(tweet_result: dict) -> tuple[str, str]:
+    """提取引用推文（quote tweet）的内容和作者，无则返回空字符串"""
+    quoted = tweet_result.get("quoted_status_result", {}).get("result", {})
+    if not quoted or quoted.get("__typename") not in ("Tweet", "TweetWithVisibilityResults"):
+        return "", ""
+
+    if quoted.get("__typename") == "TweetWithVisibilityResults":
+        quoted = quoted.get("tweet", {})
+
+    q_legacy = quoted.get("legacy", {})
+    q_text = q_legacy.get("full_text", "").strip()
+
+    q_user = (
+        quoted.get("core", {})
+        .get("user_results", {})
+        .get("result", {})
+        .get("legacy", {})
+    )
+    q_name = q_user.get("name", "")
+    q_handle = q_user.get("screen_name", "")
+    q_author = f"{q_name} (@{q_handle})" if q_handle else q_name
+
+    return q_text, q_author

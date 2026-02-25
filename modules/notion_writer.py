@@ -31,6 +31,7 @@ VIDEO_PROPERTIES = {
         },
     },
     "视频开场钩子": {"rich_text": {}},
+    "视频脚本": {"rich_text": {}},
 }
 
 
@@ -46,7 +47,7 @@ def ensure_video_properties() -> bool:
     try:
         notion = Client(auth=api_key)
         notion.databases.update(database_id=database_id, properties=VIDEO_PROPERTIES)
-        logger.info("已添加/确认视频字段：适合视频、视频形式、视频开场钩子")
+        logger.info("已添加/确认视频字段：适合视频、视频形式、视频开场钩子、视频脚本")
         return True
     except Exception as e:
         logger.warning("添加视频字段失败（可能已存在）: %s", e)
@@ -151,15 +152,21 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
         base_props["视频开场钩子"] = {
             "rich_text": [{"text": {"content": _truncate(video_hook, 2000)}}],
         }
+    video_script = item.get("video_script", "") or ""
+    if video_script:
+        base_props["视频脚本"] = {
+            "rich_text": [{"text": {"content": _truncate(video_script, 2000)}}],
+        }
 
     try:
         return notion.pages.create(parent={"database_id": database_id}, properties=base_props)
     except Exception as e:
         err_str = str(e).lower()
-        if "配图描述" in str(e) or "适合视频" in str(e) or "视频形式" in str(e) or "视频开场钩子" in str(e) or "property" in err_str:
-            for key in ("配图描述", "适合视频", "视频形式", "视频开场钩子"):
+        optional_keys = ("配图描述", "适合视频", "视频形式", "视频开场钩子", "视频脚本")
+        if any(k in str(e) for k in optional_keys) or "property" in err_str:
+            for key in optional_keys:
                 base_props.pop(key, None)
-            logger.warning("部分字段写入失败已跳过，请确认数据库包含：配图描述、适合视频、视频形式、视频开场钩子")
+            logger.warning("部分字段写入失败已跳过，请确认数据库包含：%s", "、".join(optional_keys))
             return notion.pages.create(parent={"database_id": database_id}, properties=base_props)
         raise
 

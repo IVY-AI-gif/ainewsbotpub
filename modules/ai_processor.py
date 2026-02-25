@@ -32,8 +32,19 @@ SYSTEM_PROMPT = """\
 - 大白话解法：用一句话向纯小白解释推文中的技术或工具（绝对禁用专业术语，必须用生活比喻）。
 - 搞钱脑洞 & 保姆级SOP：普通人怎么用它接单赚零花钱，或大幅提升工作效率？给出具体场景，并列出"1-2-3"明确的新手操作步骤（如第一步打开什么，第二步输入什么指令）。
 - 互动钩子：在文末设计一个引导评论的诱饵（例如："你会用它做什么？评论区见"、"需要完整提示词的在评论区扣'求分享'"），提升笔记互动率。
-- 配图描述：正文约 1000 字需配 3–4 张图。为每条内容生成 3–4 个配图 prompt（每个 50–80 字），对应正文不同段落：图1 封面/痛点场景、图2 工具/产品展示、图3 操作步骤/效果、图4 可选（搞钱场景/互动引导）。每个 prompt 含「场景 + 风格 + 主体」，可直接用于 Midjourney、MiniMax 文生图。
-- 视频适配（秋芝2046 风格）：判断是否适合做成 B 站/YouTube 视频。适合的条件：有具体工具可演示、有可操作步骤、有行业/趋势可解读。输出：适合视频（是/否）、视频形式（工具教程/行业观察/实战案例/其他）、视频开场钩子（前 3 秒吸睛文案，20 字内）。"""
+- 配图描述：正文约 1000 字需配 3–4 张图。为每条内容生成 3–4 个配图 prompt（每个 50–80 字），对应正文不同段落：图1 是封面图（必须在 prompt 开头注明「封面图：」，用于小红书首图，需抓眼球、有视觉冲击力，突出核心痛点或工具亮点）、图2 工具/产品展示、图3 操作步骤/效果、图4 可选（搞钱场景/互动引导）。每个 prompt 含「场景 + 风格 + 主体」，可直接用于 Midjourney、MiniMax 文生图。特殊说明：如果某张图使用 Twitter 原文截图效果更好（如原文有数据图表、产品截图、代码示例、或作者权威背书），请在该图 prompt 末尾标注「⚠️建议用原文截图替代」，并简要说明截图什么内容（如「截图原推中的对比数据表」）。
+- 视频适配（参考秋芝2046 风格）：判断是否适合做成 B 站/YouTube 中视频（3–8 分钟）。适合的条件：有具体工具可演示、有可操作步骤、有行业/趋势可解读。输出以下字段：
+  - 适合视频（是/否）
+  - 视频形式（工具教程/行业观察/实战案例/其他）
+  - 视频开场钩子（前 3 秒吸睛文案，20 字内，制造悬念或抛出痛点）
+  - 视频脚本（仅当适合视频=是时生成）：参考秋芝2046 的风格特点——问题导入式开头、实战演示为主、循序渐进讲解、兼顾专业与易懂。脚本结构如下：
+    ① 开场钩子（0:00–0:15）：抛出痛点或反直觉结论，留住观众
+    ② 背景铺垫（0:15–1:00）：这个工具/趋势是什么？用大白话讲清楚
+    ③ 实战演示（1:00–4:00）：分步操作，每步说清「打开什么→点哪里→输入什么→得到什么」
+    ④ 效果对比（4:00–5:00）：用前 vs 用后，或与竞品对比，突出差异
+    ⑤ 搞钱/提效场景（5:00–6:00）：普通人能怎么用？给出 1–2 个具体变现或提效场景
+    ⑥ 总结 + CTA（6:00–6:30）：一句话总结 + 引导「一键三连」「评论区扣 1 领教程」
+    每段标注预估时间，口播稿用口语化表达，像跟朋友聊天一样。"""
 
 
 def process_content(tweets: list[dict]) -> list[dict]:
@@ -68,7 +79,8 @@ def process_content(tweets: list[dict]) -> list[dict]:
         "【筛选标准】优先：① 与 AI/LLM/开发者工具/副业/效率直接相关；② 有具体可执行信息（工具名、步骤、数据）；③ 可展开为「痛点→解法→搞钱」结构。\n"
         "【排除】纯吐槽无干货、与 AI 无关的日常/八卦、纯广告、过于碎片无法展开的内容。\n"
         "【参考】互动数据（❤️🔁💬）可作为热度参考，但内容价值优先。不要因作者名气大就加分。\n"
-        "第二步：对每条按照 System Prompt 要求的格式生成图文大纲。\n\n"
+        "第二步：对每条按照 System Prompt 要求的格式生成图文大纲。\n"
+        "⚠️ 特别注意：当 video_suitable=是 时，video_script 字段必须输出完整的 6 段式视频脚本（①–⑥），每段含时间标注和口语化口播稿，不可省略或留空。\n\n"
         "请严格按以下 JSON 数组格式返回，不要添加任何 markdown 标记或额外文字。\n"
         "重要：JSON 字符串值内部不要使用 ASCII 双引号(\")，请用「」或''代替；换行请用 \\n 转义。\n"
         "[\n"
@@ -81,10 +93,11 @@ def process_content(tweets: list[dict]) -> list[dict]:
         '    "plain_explanation": "大白话解法",\n'
         '    "money_sop": "搞钱脑洞 & 保姆级SOP（含1-2-3步骤）",\n'
         '    "hook": "互动钩子",\n'
-        '    "image_prompts": ["图1封面/痛点，50-80字", "图2工具展示，50-80字", "图3操作效果，50-80字", "图4搞钱场景(可选)，50-80字"],\n'
+        '    "image_prompts": ["封面图：[痛点场景/视觉冲击力描述，50-80字]", "图2工具展示，50-80字", "图3操作效果，50-80字", "图4搞钱场景(可选)，50-80字"],\n'
         '    "video_suitable": "是或否",\n'
         '    "video_format": "工具教程/行业观察/实战案例/其他",\n'
         '    "video_hook": "视频开场钩子，20字内",\n'
+        '    "video_script": "仅当video_suitable=是时必须生成，否则填空字符串。格式示例：①开场钩子(0:00-0:15)：[口播稿]\\n②背景铺垫(0:15-1:00)：[口播稿]\\n③实战演示(1:00-4:00)：[分步口播稿]\\n④效果对比(4:00-5:00)：[口播稿]\\n⑤搞钱场景(5:00-6:00)：[口播稿]\\n⑥总结CTA(6:00-6:30)：[口播稿]",\n'
         '    "tags": ["标签1", "标签2", "标签3"]\n'
         "  }\n"
         "]"
@@ -98,7 +111,7 @@ def process_content(tweets: list[dict]) -> list[dict]:
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.7,
-        max_tokens=8192,
+        max_tokens=16384,
     )
 
     raw_output = response.choices[0].message.content.strip()
@@ -130,12 +143,17 @@ def _load_sources_context() -> str:
 def _format_tweets_for_prompt(tweets: list[dict]) -> str:
     lines = []
     for i, t in enumerate(tweets, 1):
-        lines.append(
+        block = (
             f"【推文 {i}】\n"
             f"作者：{t['author_name']} ({t['author_handle']})\n"
             f"内容：{t['text']}\n"
-            f"互动：❤️{t.get('like_count', 0)} 🔁{t.get('retweet_count', 0)} 💬{t.get('reply_count', 0)}\n"
         )
+        quoted_text = t.get("quoted_text", "")
+        if quoted_text:
+            quoted_author = t.get("quoted_author", "未知")
+            block += f"┗ 引用推文（{quoted_author}）：{quoted_text}\n"
+        block += f"互动：❤️{t.get('like_count', 0)} 🔁{t.get('retweet_count', 0)} 💬{t.get('reply_count', 0)}\n"
+        lines.append(block)
     return "\n".join(lines)
 
 
@@ -256,6 +274,7 @@ def _merge_with_originals(parsed: list[dict], tweets: list[dict]) -> list[dict]:
             "video_suitable": item.get("video_suitable", ""),
             "video_format": item.get("video_format", ""),
             "video_hook": item.get("video_hook", ""),
+            "video_script": item.get("video_script", ""),
             "tags": item.get("tags", []),
             "original_text": original.get("text", ""),
             "original_url": original.get("url", ""),
