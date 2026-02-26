@@ -281,5 +281,7 @@ def _merge_with_originals(parsed: list[dict], tweets: list[dict]) -> list[dict]:
             "original_author": (
                 f"{original.get('author_name', '')} {original.get('author_handle', '')}"
             ).strip(),
+            "quoted_text": original.get("quoted_text", ""),
+            "quoted_author": original.get("quoted_author", ""),
         })
     return results
