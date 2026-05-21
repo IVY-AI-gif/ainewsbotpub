@@ -1,6 +1,15 @@
-# AI News Bot
+# AI News Bot · 多源 + 双线版本
 
-从 Twitter List 获取 AI 相关推文（含引用推文原文） → MiniMax M2.5 筛选改写为小红书图文大纲 + 视频脚本 → 自动写入 Notion 数据库。
+> 多源情报聚合（Twitter + Hacker News + Product Hunt + GitHub Trending + Reddit）→ MiniMax M2.5 筛选 + **双线改写**（小白副业党线 + 独立开发者线）→ Notion 数据库
+
+参考 [刘小排 BuilderPulse 公开方案](https://github.com/BuilderPulse/BuilderPulse) 的多源交叉验证思路，
+结合「反差 / 陌生化」内容创作方法论，把单源 Twitter 流水线升级为：
+
+- ✅ **5 个数据源**：Twitter List + Hacker News + Product Hunt + GitHub Trending + Reddit（多 subreddit）
+- ✅ **双线产出**：每条同时面向「小白副业党」和「独立开发者」两类受众
+- ✅ **推荐理由 + 反差角度**：仿 BuilderPulse 的「为什么值得看」字段 + 反直觉视角
+- ✅ **失败容错**：任一数据源挂了不影响其他源
+- ✅ **零密钥可启动**：仅 HN / GitHub / Reddit 三源即可运行；其他源缺密钥自动跳过
 
 ## 效果预览
 
@@ -10,138 +19,172 @@
 
 ```
 ainewsbot/
-├── main.py                 # 主程序入口（三步流水线）
-├── .env                    # 环境变量配置（API Keys）
-├── requirements.txt        # Python 依赖
-├── REQUIREMENTS.md         # 需求文档（含字段设计 + 信源名单）
-├── CONTENT_GUIDE.md        # 内容创作指南（爆款方法论、配图流程）
+├── main.py                      # 主程序入口（三步流水线）
+├── .env.example                 # 环境变量模板（含所有数据源开关）
+├── requirements.txt             # Python 依赖
+├── REQUIREMENTS.md              # 需求文档 + 字段设计
+├── CONTENT_GUIDE.md             # 内容创作指南（双线方法论、配图流程）
 ├── config/
-│   └── sources.json        # 信源配置
+│   ├── sources.json             # Twitter List 账号名片（喂给 LLM 理解作者）
+│   └── sources_config.json      # 多源配置文档（默认值参考）
 └── modules/
-    ├── __init__.py
-    ├── data_fetcher.py     # Twitter 推文获取（RapidAPI 代理）
-    ├── ai_processor.py     # AI 筛选 + 改写（MiniMax M2.5）
-    ├── notion_writer.py    # 写入 Notion 数据库
-    └── image_generator.py # 可选：MiniMax 文生图配图
+    ├── data_fetcher.py          # 多源聚合编排器
+    ├── ai_processor.py          # AI 筛选 + 双线改写（MiniMax M2.5）
+    ├── notion_writer.py         # 写入 Notion 数据库
+    ├── image_generator.py       # 可选：MiniMax 文生图配图
+    └── sources/                 # 各数据源实现（统一 NormalizedItem 格式）
+        ├── base.py              # 公共 schema + build_item
+        ├── twitter.py           # Twitter List（RapidAPI 代理）
+        ├── hackernews.py        # Hacker News（Firebase API，免 Key）
+        ├── producthunt.py       # Product Hunt（GraphQL，需 OAuth Token）
+        ├── github_trending.py   # GitHub Search API 模拟 Trending
+        └── reddit.py            # Reddit 公共 JSON（多 subreddit）
 ```
 
 ## 数据流
 
 ```
-Twitter List (20条推文，自动提取引用推文原文)
-    ↓  data_fetcher.fetch_tweets()
-标准化推文列表（含 quoted_text / quoted_author）
-    ↓  ai_processor.process_content()
-3 条结构化产出：
-  ├─ 图文大纲（标题 / 痛点 / 精译 / 解法 / SOP / 钩子）
-  ├─ 配图描述（3–4 张，图1 标注封面，需截图时提示）
-  └─ 视频脚本（适合视频时生成 6 段式秋芝2046 风格脚本）
-    ↓  notion_writer.save_to_notion()
-Notion 数据库（属性字段） + 页面正文（视频脚本）
+┌─ Twitter List ───────┐
+├─ Hacker News ────────┤
+├─ Product Hunt ───────┼──→ fetch_all() ──→ NormalizedItem[]
+├─ GitHub Trending ────┤        ↓
+└─ Reddit (多 sub) ────┘        ↓
+                          MiniMax M2.5 筛选 + 双线改写
+                                ↓
+                  ┌───────────────┴───────────────┐
+                  │  consumer_line (小白副业党)    │
+                  │  ─ 3 备选标题 + 痛点 + 精译     │
+                  │  ─ 大白话解法 + SOP + 钩子     │
+                  │  ─ 3-4 张配图 prompt          │
+                  └───────────────┬───────────────┘
+                                  │
+                  ┌───────────────┴───────────────┐
+                  │  builder_line (独立开发者)     │
+                  │  ─ 商业机会 + 用户痛点         │
+                  │  ─ 复刻路径 + 差异化            │
+                  │  ─ 商业模式 + 下一步动作       │
+                  └───────────────┬───────────────┘
+                                  ↓
+                       Notion 数据库 + 页面正文
+                       （多源 / 双线 / 视频脚本）
 ```
 
-当前支持**图文大纲 + 视频脚本**产出。爆款方法论与配图流程详见 [CONTENT_GUIDE.md](CONTENT_GUIDE.md)。
+## 数据源一览
 
-## 配图生成
+| 数据源 | 用途 | 是否需 Key | 默认抓取量 |
+|--------|------|-----------|-----------|
+| Twitter List | 行业 KOL、独立开发者推文 | 需 RAPIDAPI_KEY + TWITTER_LIST_ID | 20 |
+| Hacker News | 新品发布（Show HN）、技术深度 | **免 Key** | 15（score ≥ 50） |
+| Product Hunt | 每日热门产品 | 需 PRODUCTHUNT_TOKEN | 15 |
+| GitHub Trending | 高 stars 增速、未商业化潜力项目 | 可选 GITHUB_TOKEN | 15 |
+| Reddit | 独立开发者社区 + 用户抱怨/痛点 | **免 Key** | 25（9 个 sub） |
 
-每条内容自动产出 3–4 个配图 prompt，写入 Notion「配图描述」字段：
+**默认 Reddit 订阅**：`SideProject` / `IndieHackers` / `SaaS` / `Entrepreneur` / `startups` / `ArtificialIntelligence` / `LocalLLaMA` / `ChatGPT` / `ProductManagement`
 
-- **图1**：标注「封面图」，用于小红书首图，突出痛点或工具亮点
-- **图2–4**：工具展示 / 操作效果 / 搞钱场景
-- **截图提示**：需要用 Twitter 原文截图时会标注「⚠️建议用原文截图替代」
-- **平台尺寸**：小红书 3:4 竖版 1080×1440，公众号首图 900×383
-- **可选 API**：MiniMax image-01 文生图（与现有 LLM 同平台）
+## 双线产出结构
 
-## 模块说明
+每次运行后，每条结构化结果同时包含（视 `target_audience` 决定哪条线必填）：
 
-| 模块 | 职责 | 输入 → 输出 |
-|------|------|-------------|
-| `data_fetcher` | 调用 RapidAPI Twitter 代理获取 List 推文，提取引用推文原文 | List ID → 标准化推文列表（含 quoted_text） |
-| `ai_processor` | 调用 MiniMax M2.5 筛选 3 条 + 图文大纲 + 配图 prompt + 视频脚本 | 推文列表 → 结构化产出 |
-| `notion_writer` | 写入 Notion 属性字段 + 视频脚本写入页面正文 | 结构化产出 → Notion Page |
+| 字段 | 内容 |
+|------|------|
+| `target_audience` | 小白副业党 / 独立开发者 / 两者皆可 |
+| `recommendation_reason` | 30-60 字「为什么值得看」一句话（仿 BuilderPulse） |
+| `anti_conventional_angle` | 反直觉视角（避开第一直觉观点） |
+| `consumer_line.titles` | 3 个备选爆款标题（其中至少 1 个用反差角度） |
+| `consumer_line.{pain_point_and_hype, translation, plain_explanation, money_sop, hook}` | 小红书结构 |
+| `consumer_line.image_prompts` | 3-4 张配图 prompt（首图标注「封面图：」） |
+| `builder_line.opportunity` | 商业机会洞察 |
+| `builder_line.user_pain` | 用户痛点定位（谁/什么问题/量级） |
+| `builder_line.replication_path` | 复刻或二次开发路径（技术栈 + MVP 范围） |
+| `builder_line.differentiation` | 差异化建议 |
+| `builder_line.business_model` | 商业模式（订阅/买断/API/广告 等）+ ACV 估算 |
+| `builder_line.next_action` | 今晚就能动手的下一步（1 条可执行验证动作） |
+| `video_*` | 视频判断 + 6 段式脚本（沿用旧版） |
+| `tags` | 多维度（主题 + 公司/产品 + 内容类型） |
 
 ## 快速开始
 
-1. **安装依赖**：
+1. **安装依赖**
 
 ```bash
 pip install -r requirements.txt
 ```
 
-2. **配置环境变量**：编辑 `.env` 文件，填入你的 API 密钥：
+2. **配置环境变量**
 
-```
-RAPIDAPI_KEY=你的RapidAPI密钥
-TWITTER_LIST_ID=你的TwitterListID
-MINIMAX_API_KEY=你的MiniMax密钥
-NOTION_API_KEY=你的Notion集成Token
-NOTION_DATABASE_ID=你的Notion数据库ID
+```bash
+cp .env.example .env
 ```
 
-3. **运行**：
+最少填三项即可启动（仅靠 HN + GitHub + Reddit 三个免 Key 源）：
+
+```
+MINIMAX_API_KEY=...
+NOTION_API_KEY=...
+NOTION_DATABASE_ID=...
+```
+
+如要启用 Twitter / Product Hunt，再加上对应密钥。
+
+3. **运行**
 
 ```bash
 python main.py
 ```
 
-## 日常运行
+约 2-4 分钟后，Notion 数据库会新增 `AI_PICK_LIMIT` 条（默认 5）双线结构化结果。
 
-每次想抓取新内容时，在项目目录下执行：
+## 启用/禁用数据源
+
+通过 `ENABLED_SOURCES` 环境变量精确控制：
 
 ```bash
-NO_PROXY="*" python main.py
+# 只跑 HackerNews + GitHub
+ENABLED_SOURCES=hackernews,github python main.py
 ```
 
-> `NO_PROXY="*"` 绕过本地代理，避免网络连接失败。
+留空则启用全部已注册的源（缺凭证的会自动跳过）。
 
-约 2–3 分钟后，Notion 数据库会新增 3 条图文大纲。适合视频的内容页面正文还会包含完整视频脚本。可配合 cron 定时运行（如每天早 9 点）。
+## 数据库字段（新版）
 
-## 在另一台电脑运行
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| 爆款标题 | Title | 主标题（小白线 titles[0]，或 fallback） |
+| **推荐理由** | Rich Text | 30-60 字一句话推荐（仿 BuilderPulse） |
+| **反差角度** | Rich Text | 反直觉视角 |
+| **适合人群** | Select | 小白副业党 / 独立开发者 / 两者皆可 |
+| 小白解读&搞钱脑洞 | Rich Text | 小白副业党线正文 |
+| **独立开发者解读** | Rich Text | 独立开发者线正文 |
+| 配图描述 | Rich Text | 3-4 张图 prompt |
+| 数据来源平台 | Select | Twitter/X、Hacker News、Product Hunt、GitHub Trending、Reddit |
+| **互动指标** | Rich Text | 来源平台原生 metrics（⬆️⭐👍💬❤️ 等） |
+| 原文内容 / 原文链接 / 原文作者 | — | 不变 |
+| 引用原文 / 引用作者 | Rich Text | Twitter quote tweet 时填充 |
+| 关键词/Tags | Multi-select | 多维度标签 |
+| 适合视频 / 视频形式 / 视频开场钩子 | — | 不变 |
+| 采集日期 / 流程状态 | — | 不变 |
 
-1. **克隆/拷贝项目**：`git clone` 或直接复制整个 `ainewsbot` 文件夹  
-2. **安装 Python 3.9+** 和依赖：`pip install -r requirements.txt`  
-3. **新建 `.env` 文件**（与当前电脑相同配置）：
+**页面正文**包含完整双线内容（callout 推荐理由 + 反差角度 + 小白线全文 + 独立开发者线全文 + 视频脚本）。
 
-```
-RAPIDAPI_KEY=你的RapidAPI密钥
-TWITTER_LIST_ID=你的TwitterListID
-MINIMAX_API_KEY=你的MiniMax密钥
-NOTION_API_KEY=你的Notion集成Token
-NOTION_DATABASE_ID=你的Notion数据库ID
-```
+新增字段会在首次运行时自动调用 `databases.update` 同步到数据库；已存在则跳过。
 
-4. **运行**：`python main.py`
+## 内容创作方法论
 
-注意：`.env` 含敏感密钥，不要提交到 Git。可用 `.env.example` 存模板（不含真实密钥），另一台电脑复制为 `.env` 后填入密钥。
+详见 [CONTENT_GUIDE.md](CONTENT_GUIDE.md)，核心要点：
+
+- **信息 30% + 角度 60% + 创作 10%**：把功夫花在「找反差角度」上
+- **T 型信息摄入**：垂直 AI 资讯 + 跨平台交叉验证 + 用户抱怨
+- **节奏设计**：波峰波谷，开场钩 → 反差 → 解法 → 互动
+- **双线适配**：同一条信息，对小白说情绪 + 搞钱 SOP，对开发者说机会 + 复刻 + 差异化
 
 ## API 依赖
 
 | 服务 | 用途 | 备注 |
 |------|------|------|
-| RapidAPI Twitter Proxy | 获取 Twitter List 推文 | 免费档满足 MVP |
-| MiniMax M2.5 | AI 筛选 + 小红书风格改写 | OpenAI 兼容格式，成本极低 |
-| Notion API | 写入结构化数据 | 需创建 Integration 并共享数据库 |
-
-## Notion 数据库字段
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| 爆款标题 | Title | 3 个备选标题中的主标题 |
-| 小白解读&搞钱脑洞 | Rich Text | 痛点 + 精译 + 解法 + SOP + 钩子 |
-| 配图描述 | Rich Text | 3–4 张图的 prompt（图1 标注封面） |
-| 原文内容 | Rich Text | 推文原文 |
-| 原文链接 | URL | 推文链接 |
-| 原文作者/账号 | Rich Text | 推文作者 |
-| 引用原文 | Rich Text | 被引用/转发的推文原文（无引用时为空） |
-| 引用作者 | Rich Text | 被引用推文的作者（无引用时为空） |
-| 适合视频 | Select | 是 / 否 |
-| 视频形式 | Select | 工具教程 / 行业观察 / 实战案例 / 其他 |
-| 视频开场钩子 | Rich Text | 前 3 秒吸睛文案 |
-| 关键词/Tags | Multi-select | 主题标签 |
-| 数据来源平台 | Select | 固定 Twitter/X |
-| 采集日期 | Date | 精确到分钟 |
-| 流程状态 | Status | 默认 Drafting |
-
-视频脚本写在**页面正文**中（不占属性字段），打开页面即可看到 6 段式结构化脚本。
-
-完整字段设计详见 [REQUIREMENTS.md](REQUIREMENTS.md)。
+| RapidAPI twitter241 | Twitter List 抓取 | 免费档可用 |
+| Hacker News Firebase | HN 列表与详情 | 免 Key |
+| Product Hunt GraphQL | 每日热门产品 | 需 OAuth Token |
+| GitHub Search API | 模拟 Trending | 免 Key（带 Token 提升速率） |
+| Reddit 公共 JSON | 多 subreddit | 免 Key（注意 UA + IP 限流） |
+| MiniMax M2.5 | LLM 筛选 + 双线改写 | OpenAI 兼容 |
+| Notion API | 结构化沉淀 | 需 Integration + 共享数据库 |
