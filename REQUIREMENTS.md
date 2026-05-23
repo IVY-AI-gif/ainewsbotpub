@@ -1,81 +1,104 @@
-# AI News Bot 需求文档
+# AI News Bot 需求文档（多源 + 双线版本）
 
 ## 🎯 核心功能
 
-本项目是一个基于 Python 的自动化脚本，主要实现以下业务逻辑：
+本项目是一个基于 Python 的自动化脚本，目标是为「AI 自媒体 + 独立开发者情报」同时服务：
 
-1. **定时拉取**：通过 RapidAPI 的 Twitter 代理服务，读取指定的 Twitter AI Signals List 的最新 20 条推文。
-2. **AI 过滤与重写**：调用 MiniMax M2.5 模型，筛选出 3 条最有价值的 AI 资讯，并根据预设的 Prompt 将其重写为包含"3 个备选爆款标题"、"痛点引入"、"大白话解法"、"搞钱脑洞 & 保姆级 SOP"和"互动钩子"的结构化小红书图文大纲。**标题限 20 字以内，正文限 1000 字以内**（小红书/公众号平台硬性要求）。
-3. **自动发布/沉淀**：将生成的结构化内容自动调用接口写入 Notion 数据库，形成个人的灵感库与自媒体发布流水线。
+1. **多源聚合**：定时聚合 5 个数据源 — Twitter List / Hacker News / Product Hunt / GitHub Trending / Reddit（多 subreddit）。每个源失败不影响其他源。所有源统一归一为 `NormalizedItem` 结构（见 `modules/sources/base.py`）。
+2. **AI 双线筛选与改写**：调用 MiniMax M2.5，从候选条目中筛选 `AI_PICK_LIMIT`（默认 5）条最高价值条目，并为每条**同时**产出：
+   - 「小白副业党线」（consumer_line）：3 备选爆款标题 + 痛点引入 + 原文精译 + 大白话解法 + 搞钱 SOP + 互动钩子 + 3-4 张配图 prompt
+   - 「独立开发者线」（builder_line）：商业机会 + 用户痛点 + 复刻路径 + 差异化建议 + 商业模式 + 下一步动作
+   - 共用字段：`target_audience` + `recommendation_reason`（仿 BuilderPulse 一句话推荐）+ `anti_conventional_angle`（反差角度）+ `tags`
+3. **自动沉淀**：写入 Notion 数据库属性 + 页面正文（callout / heading / paragraph 结构）。
 
 ## 📋 内容形式与配图
 
-当前脚本产出**图文大纲**（标题 + 正文 + 可选配图描述）。配图 prompt 可扩展进 AI 输出，写入 Notion 后供你复制到 Midjourney、MiniMax 文生图等工具使用。
+- 小白副业党线 → 小红书 / 公众号短图文（≤ 1000 字 + 3-4 张配图）
+- 独立开发者线 → 公众号深度 / Twitter 长帖 / Telegram 频道（无字数限制，强逻辑）
+- 视频脚本（沿用旧版）→ B 站 / YouTube 中视频（3-8 min，6 段式秋芝 2046 风格）
 
-**爆款方法论、多形式适配（图文/短视频/中视频）、配图流程与 prompt 模板**详见 [CONTENT_GUIDE.md](CONTENT_GUIDE.md)。
+爆款方法论、双线写作差异、配图流程见 [CONTENT_GUIDE.md](CONTENT_GUIDE.md)。
 
-## 🗄️ 数据库字段设计
+## 🗄️ 数据库字段（新版）
 
-Notion 数据库需包含以下属性（用于接收脚本写入的数据）：
+### 既有字段（保留）
 
-- **爆款标题** (`Title` 类型)：存放带 Emoji 的吸睛标题，作为页面的主标题。
-- **配图描述** (`Rich Text` 类型)：AI 产出的 3–4 个配图 prompt，可直接复制到 Midjourney、MiniMax 文生图等工具使用。
-- **适合视频** (`Select` 类型)：是否适合做成视频，选项：是/否。
-- **视频形式** (`Select` 类型)：工具教程/行业观察/实战案例/其他。
-- **视频开场钩子** (`Rich Text` 类型)：视频前 3 秒吸睛文案（20 字内）。
-- **视频脚本** (`Rich Text` 类型)：当"适合视频"为"是"时，生成完整的秋芝2046 风格视频脚本（含 ①–⑥ 分段结构、时间标注和口播稿）。脚本启动时会自动通过 API 添加上述视频字段（若不存在）。
-- **小白解读&搞钱脑洞** (`Rich Text` 类型)：存放通俗易懂的技术原理解释、普通人的变现思路和操作指南。
-- **原文内容** (`Rich Text` 类型)：存放原始推文文本（便于回溯与二次加工）。
-- **原文链接** (`URL` 类型)：存放原始推文的链接，方便回溯。
-- **原文作者/账号** (`Rich Text` 类型)：存放推文作者的 @handle 或展示名。
-- **关键词/Tags** (`Multi-select` 类型)：存放主题标签，便于后续筛选与选题复用。
-- **数据来源平台** (`Select` 类型)：固定为 `Twitter/X`（后续扩展再加选项）。
-- **分发渠道** (`Multi-select` 类型)：内容准备发布的平台（公众号/小红书/Twitter/X 等）。
-- **采集日期** (`Date` 类型)：记录内容抓取或处理当天的日期。
-- **流程状态** (`Status` 类型)：脚本写入时**默认落入 `Drafting`**（已自动改写，等待你微调）。
+- `爆款标题` (Title)
+- `小白解读&搞钱脑洞` (Rich Text) — 现在仅承载小白副业党线
+- `配图描述` (Rich Text)
+- `原文内容` / `原文链接` / `原文作者/账号` (Rich Text / URL / Rich Text)
+- `引用原文` / `引用作者` (Rich Text) — 仅 Twitter quote tweet 时填充
+- `数据来源平台` (Select) — 选项扩展为 `Twitter/X` / `Hacker News` / `Product Hunt` / `GitHub Trending` / `Reddit`
+- `关键词/Tags` (Multi-select)
+- `适合视频` / `视频形式` / `视频开场钩子` (Select / Select / Rich Text)
+- `采集日期` (Date)
+- `流程状态` (Status，默认 `Drafting`)
 
-## 📡 信源名单
+### 新增字段（脚本会自动 ensure 创建）
 
-共 44 个精选账号（与 Twitter List 成员完全同步），AI 筛选时**不区分权重**，纯按内容价值判断。账号背景信息作为"名片"辅助 AI 理解作者身份。
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `推荐理由` | Rich Text | 30-60 字一句话「为什么值得看」（参考 BuilderPulse） |
+| `反差角度` | Rich Text | 反直觉/陌生化视角，避开第一直觉观点 |
+| `适合人群` | Select | 小白副业党 / 独立开发者 / 两者皆可 |
+| `独立开发者解读` | Rich Text | builder_line 摘要（完整内容在页面正文） |
+| `互动指标` | Rich Text | 平台原生热度指标（⬆️⭐👍💬❤️ 等） |
 
-配置文件：`config/sources.json`（增删账号改这里即可，无需改代码）
+⚠️ 视频脚本仍写入页面正文 blocks（不占属性字段），与小白线、独立开发者线、推荐理由/反差角度一起呈现。
 
-| 类别 | 账号 |
-|------|------|
-| 官方/实验室 | @OpenAI, @AnthropicAI, @huggingface, @GoogleDeepMind, @GoogleAI, @AIatMeta |
-| 行业领袖 | @sama, @gdb, @ilyasut, @ylecun, @geoffreyhinton, @karpathy, @AndrewYNg, @drfeifei |
-| 研究/工程 | @DrJimFan, @AmandaAskell, @_akhaliq, @simonw, @swyx, @goodside, @lexfridman, @steipete, @moltbook |
-| 中文圈 | @dotey, @bourneliu66, @wangray, @op7418, @FinanceYF5, @Khazix0918, @onenewbite, @iamluokai, @vista8, @JefferyTatsuya |
-| 独立开发/创业 | @levelsio, @nateleex, @tdinh_me, @tualatrix, @randyloop, @dannypostma, @arvidkahl |
+## 📡 数据源清单
+
+### 1. Twitter List（RapidAPI twitter241 代理）
+
+- 凭证：`RAPIDAPI_KEY` + `TWITTER_LIST_ID`
+- 信源名片：`config/sources.json` 共 44 个精选账号，AI 筛选不区分权重
+- 类别：官方/实验室、行业领袖、研究/工程、中文圈、独立开发/创业
+
+### 2. Hacker News（免 Key）
+
+- 端点：`https://hacker-news.firebaseio.com/v0`
+- 默认参数：扫描 topstories 前 60 条，过滤 score ≥ 50，48h 内
+- 可选 `HN_KEYWORDS` 做标题关键词过滤
+- 识别 `Show HN:` / `Ask HN:` 标记，作为额外提示传给 LLM
+
+### 3. Product Hunt（需 OAuth Token）
+
+- 端点：`https://api.producthunt.com/v2/api/graphql`
+- 凭证：在 https://www.producthunt.com/v2/oauth/applications 申请
+- 抓取每日热门产品（按 votes 排序），可选 `PH_TOPIC` 筛选主题
+
+### 4. GitHub Trending（免 Key，可加 Token 提速）
+
+- 端点：`https://api.github.com/search/repositories`
+- 默认查询：分别用 `ai` / `llm` / `agent` / `rag` / `mcp` 等关键词，
+  按 `stars:>{min} created:>{since}` 过滤，再合并去重
+- 默认排除已商业化仓库（heuristic：description/homepage/topics 命中 SaaS/pricing/enterprise 等关键词）
+
+### 5. Reddit（公共 JSON，免 Key）
+
+- 默认订阅 9 个 subreddit（含独立开发者社区 + AI 社区 + 产品社区）
+- 自动标记疑似「用户抱怨/痛点」条目（标题命中 `i hate` / `frustrated` / `wish there was` / `looking for` 等关键词）
+- ⚠️ Reddit 对云 IP / 通用 UA 会 403，建议本地或代理后运行，并在 `REDDIT_USER_AGENT` 中填入自己的 handle
 
 ## 🔌 API 选型
 
-已确定使用以下服务及接口：
+- **LLM**：MiniMax M2.5（OpenAI 兼容格式，调成本极低且中文网感好）
+- **数据存储**：Notion API（Integration Token + 共享数据库）
+- 其他数据源端点见上文
 
-- **Twitter 数据获取**：RapidAPI 上的 Twitter API 代理服务（免费档即可满足 MVP 每日拉取需求）。
-- **LLM 大模型处理**：MiniMax API（指定 `MiniMax-M2.5` 模型，通过 OpenAI 兼容格式调用，成本极低且中文网感好）。
-- **数据存储/展示**：Notion API（已创建 Integration Token 并分享对应 Database 的权限）。
+## 📝 System Prompt（六步法核心）
 
-## 📝 System Prompt（核心）
+详细 prompt 见 `modules/ai_processor.py: SYSTEM_PROMPT`。核心结构：
 
-```
-角色设定：你是一个精通小红书网感的 AI 商业导师与痛点洞察专家，专门教小白和职场人通过 AI 工具搞副业、提效获客。
+1. **筛选**：从混合多源条目中挑出 N 条最高价值，平台中立
+2. **判定受众**：小白副业党 / 独立开发者 / 两者皆可
+3. **找角度（权重 60%）**：必须输出 `anti_conventional_angle`，避开第一直觉
+4. **推荐理由**：30-60 字一句话，含「谁应该看 + 看完得到什么」
+5. **生成内容**：按受众类型生成 consumer_line / builder_line（或两者）
+6. **打标签**：多维度（主题 + 公司/产品 + 内容类型）
 
-任务要求：请阅读以下硬核推文，将其转化为一篇极具"人感"和"情绪价值"的小红书短图文大纲。
-核心逻辑：先抛出痛点引发用户自查，再给出降维打击的极简解决方案。
+## 🔄 失败容错
 
-输出格式要求：
-- 爆款标题：提供 3 个备选标题。必须自带流量，包含具体数字/时间（如"3分钟"、"一天200"）、
-  反差感或FOMO情绪（如"别再死磕纯原创"），并带有高频 emoji。
-- 痛点引入 & 热度背书：开篇先戳中目标人群痛点引发共鸣。紧接着基于推文的实际互动数据
-  （如高赞、高转发）客观渲染热度，切忌凭空捏造数据。若无具体数字，可用"引发外网热议"、
-  "被极客圈疯狂马住"等表述。同时提炼原作者的真实标签（如"独立开发者"、"AI研究员"），
-  利用"权威背书"和 FOMO 情绪拉满期待值。
-- 原文精译：准确流畅地翻译原推文，保留核心数据与技术名词，适当精简提炼，
-  不要长篇大论拖慢阅读节奏。
-- 大白话解法：用一句话向纯小白解释推文中的技术或工具（绝对禁用专业术语，必须用生活比喻）。
-- 搞钱脑洞 & 保姆级SOP：普通人怎么用它接单赚零花钱，或大幅提升工作效率？给出具体场景，
-  并列出"1-2-3"明确的新手操作步骤（如第一步打开什么，第二步输入什么指令）。
-- 互动钩子：在文末设计一个引导评论的诱饵（例如："你会用它做什么？评论区见"、
-  "需要完整提示词的在评论区扣'求分享'"），提升笔记互动率。
-```
+- 任一数据源抓取失败（凭证缺失、网络错误、限流）→ 该源返回空列表，主流程继续
+- AI 返回 JSON 解析失败 → 走 3 阶段修复（standard / non-strict / 自研 `_repair_json`）
+- Notion 写入失败（字段不存在）→ 自动剥离可选字段重试，并 log 警告

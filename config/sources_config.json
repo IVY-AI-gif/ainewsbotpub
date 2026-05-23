@@ -1,0 +1,76 @@
+{
+  "_doc": "多数据源声明文件。实际运行时优先读取环境变量（见 .env.example），本文件提供默认值与文档。增删数据源时修改 modules/sources/__init__.py 与 modules/data_fetcher.py 的 SOURCE_REGISTRY。",
+  "enabled": ["twitter", "hackernews", "producthunt", "github", "reddit"],
+  "ai_pick_limit": 5,
+  "sources": {
+    "twitter": {
+      "enabled": true,
+      "credentials_required": ["RAPIDAPI_KEY", "TWITTER_LIST_ID"],
+      "list_file": "config/sources.json",
+      "note": "Twitter List 账号名片在 config/sources.json，用于喂给 LLM 理解作者背景。"
+    },
+    "hackernews": {
+      "enabled": true,
+      "credentials_required": [],
+      "endpoint": "https://hacker-news.firebaseio.com/v0",
+      "default_min_score": 50,
+      "default_max_items": 60,
+      "default_fetch_limit": 15,
+      "note": "免 Key。可通过 HN_KEYWORDS 设置标题关键词过滤。"
+    },
+    "producthunt": {
+      "enabled": true,
+      "credentials_required": ["PRODUCTHUNT_TOKEN"],
+      "endpoint": "https://api.producthunt.com/v2/api/graphql",
+      "default_fetch_limit": 15,
+      "default_topic": null,
+      "note": "需 OAuth Developer Token。https://www.producthunt.com/v2/oauth/applications"
+    },
+    "github": {
+      "enabled": true,
+      "credentials_required": [],
+      "credentials_optional": ["GITHUB_TOKEN"],
+      "endpoint": "https://api.github.com/search/repositories",
+      "default_days": 14,
+      "default_min_stars": 100,
+      "default_fetch_limit": 15,
+      "default_exclude_commercial": true,
+      "note": "用 Search API 模拟 Trending。GITHUB_TOKEN 可大幅提升速率。"
+    },
+    "reddit": {
+      "enabled": true,
+      "credentials_required": [],
+      "default_subreddits": [
+        "SideProject",
+        "IndieHackers",
+        "SaaS",
+        "Entrepreneur",
+        "startups",
+        "ArtificialIntelligence",
+        "LocalLLaMA",
+        "ChatGPT",
+        "ProductManagement"
+      ],
+      "default_listing": "top",
+      "default_time": "day",
+      "default_per_sub": 5,
+      "default_min_score": 20,
+      "default_fetch_limit": 25,
+      "note": "公共 JSON，注意 User-Agent。聚焦独立开发者 + 用户痛点 sub。"
+    }
+  },
+  "audience_lines": {
+    "consumer": {
+      "name": "小白副业党",
+      "platforms": ["小红书", "公众号"],
+      "tone": "情绪化、生活比喻、降维打击",
+      "structure": ["痛点引入", "热度背书", "原文精译", "大白话解法", "搞钱SOP", "互动钩子"]
+    },
+    "builder": {
+      "name": "独立开发者",
+      "platforms": ["公众号", "Twitter/X", "Telegram 频道"],
+      "tone": "冷静、可证伪、可执行",
+      "structure": ["商业机会", "用户痛点", "复刻路径", "差异化", "商业模式", "下一步动作"]
+    }
+  }
+}

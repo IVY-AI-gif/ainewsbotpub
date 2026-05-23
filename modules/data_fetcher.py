@@ -1,134 +1,98 @@
 """
-数据获取模块
-通过 RapidAPI twitter241 代理服务获取 Twitter List 推文
+多源数据聚合编排器
+
+把所有 ``modules.sources.*`` 子模块的 ``fetch()`` 输出合并为统一的
+NormalizedItem 列表。单一源失败不影响整体流程（容错）。
+
+通过 ENABLED_SOURCES 环境变量可控制启用哪些数据源（逗号分隔）：
+- 默认: twitter,hackernews,producthunt,github,reddit
+- 例: ``ENABLED_SOURCES=twitter,hackernews`` 仅启用 Twitter + HN
 """
 
-import os
+from __future__ import annotations
+
 import logging
-import requests
+import os
+from typing import Callable
+
+from .sources import twitter, hackernews, producthunt, github_trending, reddit
 
 logger = logging.getLogger(__name__)
 
-RAPIDAPI_HOST = "twitter241.p.rapidapi.com"
-ENDPOINT = "/list-timeline"
+
+SOURCE_REGISTRY: dict[str, Callable[[], list[dict]]] = {
+    "twitter": twitter.fetch,
+    "hackernews": hackernews.fetch,
+    "producthunt": producthunt.fetch,
+    "github": github_trending.fetch,
+    "reddit": reddit.fetch,
+}
+
+DEFAULT_ENABLED = ["twitter", "hackernews", "producthunt", "github", "reddit"]
 
 
-def fetch_tweets(list_id: str = None, count: int = 20) -> list[dict]:
-    """
-    从 Twitter List 获取最新推文
-
-    Args:
-        list_id: Twitter List ID，默认从环境变量读取
-        count: 最终返回的推文数量，默认 20
-
-    Returns:
-        标准化的推文列表，每条包含 text, author_name, author_handle, url 等
-    """
-    if list_id is None:
-        list_id = os.getenv("TWITTER_LIST_ID")
-    api_key = os.getenv("RAPIDAPI_KEY")
-
-    if not api_key:
-        raise ValueError("缺少 RAPIDAPI_KEY 环境变量")
-    if not list_id:
-        raise ValueError("缺少 TWITTER_LIST_ID 环境变量")
-
-    url = f"https://{RAPIDAPI_HOST}{ENDPOINT}"
-    headers = {
-        "X-RapidAPI-Key": api_key,
-        "X-RapidAPI-Host": RAPIDAPI_HOST,
-    }
-    params = {"listId": list_id}
-
-    logger.info("正在从 Twitter List %s 获取推文...", list_id)
-    resp = requests.get(url, headers=headers, params=params, timeout=30)
-    resp.raise_for_status()
-    data = resp.json()
-
-    entries = (
-        data.get("result", {})
-        .get("timeline", {})
-        .get("instructions", [{}])[0]
-        .get("entries", [])
+def fetch_all() -> list[dict]:
+    """聚合所有启用的数据源，返回 NormalizedItem 列表。"""
+    enabled_raw = os.getenv("ENABLED_SOURCES", "").strip()
+    enabled = (
+        [s.strip().lower() for s in enabled_raw.split(",") if s.strip()]
+        if enabled_raw
+        else DEFAULT_ENABLED
     )
 
-    tweets = _parse_entries(entries, count)
-    logger.info("成功获取 %d 条推文（原始 entries: %d）", len(tweets), len(entries))
-    return tweets
+    logger.info("启用数据源: %s", ", ".join(enabled))
+    all_items: list[dict] = []
+    per_source_stats: dict[str, int] = {}
 
-
-def _parse_entries(entries: list, limit: int) -> list[dict]:
-    """从 twitter241 的 entries 中提取推文，跳过转推和非推文条目"""
-    results = []
-    for entry in entries:
-        if len(results) >= limit:
-            break
-
-        item_content = (
-            entry.get("content", {}).get("itemContent", {})
-        )
-        tweet_result = item_content.get("tweet_results", {}).get("result", {})
-        if not tweet_result or tweet_result.get("__typename") != "Tweet":
+    for name in enabled:
+        fetch_fn = SOURCE_REGISTRY.get(name)
+        if not fetch_fn:
+            logger.warning("未知数据源 %s，跳过", name)
             continue
+        try:
+            items = fetch_fn() or []
+        except Exception as e:
+            logger.exception("数据源 %s 抓取异常: %s", name, e)
+            items = []
+        per_source_stats[name] = len(items)
+        all_items.extend(items)
 
-        legacy = tweet_result.get("legacy", {})
+    logger.info(
+        "多源聚合完成: 合计 %d 条 (%s)",
+        len(all_items),
+        ", ".join(f"{k}={v}" for k, v in per_source_stats.items()),
+    )
+    return all_items
 
-        # 跳过纯转推（RT），保留带评论的引用推文
-        if "retweeted_status_result" in legacy:
-            continue
 
-        text = legacy.get("full_text", "")
-        if not text:
-            continue
+def fetch_tweets(list_id: str | None = None, count: int = 20) -> list[dict]:
+    """向后兼容旧入口。仅返回 Twitter 数据源的归一化条目。
 
-        user_result = (
-            tweet_result.get("core", {})
-            .get("user_results", {})
-            .get("result", {})
-        )
-        user_legacy = user_result.get("legacy", {})
+    保留旧脚本/外部调用方对 ``fetch_tweets`` 的依赖；新代码请用 ``fetch_all()``。
+    """
+    if list_id is not None:
+        os.environ["TWITTER_LIST_ID"] = list_id
+    items = twitter.fetch(limit=count)
+    items = _to_legacy_tweet_shape(items)
+    return items
 
-        screen_name = user_legacy.get("screen_name", "")
-        tweet_id = legacy.get("id_str", "")
 
-        quoted_text, quoted_author = _extract_quoted(tweet_result)
-
-        results.append({
-            "tweet_id": tweet_id,
-            "text": text.strip(),
-            "author_name": user_legacy.get("name", ""),
-            "author_handle": f"@{screen_name}" if screen_name else "",
-            "url": f"https://x.com/{screen_name}/status/{tweet_id}" if tweet_id else "",
-            "like_count": legacy.get("favorite_count", 0),
-            "retweet_count": legacy.get("retweet_count", 0),
-            "reply_count": legacy.get("reply_count", 0),
-            "created_at": legacy.get("created_at", ""),
-            "quoted_text": quoted_text,
-            "quoted_author": quoted_author,
+def _to_legacy_tweet_shape(items: list[dict]) -> list[dict]:
+    """将 NormalizedItem 还原成旧版字段，保持 ai_processor 旧接口兼容。"""
+    legacy: list[dict] = []
+    for it in items:
+        metrics = it.get("metrics", {}) or {}
+        legacy.append({
+            "tweet_id": it.get("item_id", ""),
+            "text": it.get("text", ""),
+            "author_name": it.get("author_name", ""),
+            "author_handle": it.get("author_handle", ""),
+            "url": it.get("url", ""),
+            "like_count": metrics.get("like_count", 0),
+            "retweet_count": metrics.get("retweet_count", 0),
+            "reply_count": metrics.get("reply_count", 0),
+            "created_at": it.get("created_at", ""),
+            "quoted_text": it.get("quoted_text", ""),
+            "quoted_author": it.get("quoted_author", ""),
         })
-    return results
-
-
-def _extract_quoted(tweet_result: dict) -> tuple[str, str]:
-    """提取引用推文（quote tweet）的内容和作者，无则返回空字符串"""
-    quoted = tweet_result.get("quoted_status_result", {}).get("result", {})
-    if not quoted or quoted.get("__typename") not in ("Tweet", "TweetWithVisibilityResults"):
-        return "", ""
-
-    if quoted.get("__typename") == "TweetWithVisibilityResults":
-        quoted = quoted.get("tweet", {})
-
-    q_legacy = quoted.get("legacy", {})
-    q_text = q_legacy.get("full_text", "").strip()
-
-    q_user = (
-        quoted.get("core", {})
-        .get("user_results", {})
-        .get("result", {})
-        .get("legacy", {})
-    )
-    q_name = q_user.get("name", "")
-    q_handle = q_user.get("screen_name", "")
-    q_author = f"{q_name} (@{q_handle})" if q_handle else q_name
-
-    return q_text, q_author
+    return legacy

@@ -1,14 +1,20 @@
 """
-AI News Bot — 主程序入口
-从 Twitter List 获取推文 → MiniMax M2.5 筛选改写 → 写入 Notion 数据库
+AI News Bot — 主程序入口（多源 + 双线版本）
+
+流程：
+1. data_fetcher.fetch_all()    多源聚合（Twitter + Hacker News + Product Hunt + GitHub Trending + Reddit）
+2. ai_processor.process_content() MiniMax M2.5 筛选 + 双线改写（小白线 + 独立开发者线）
+3. notion_writer.save_to_notion()  写入 Notion 数据库
 """
+
+from __future__ import annotations
 
 import logging
 import sys
 
 from dotenv import load_dotenv
 
-from modules.data_fetcher import fetch_tweets
+from modules.data_fetcher import fetch_all
 from modules.ai_processor import process_content
 from modules.notion_writer import save_to_notion
 
@@ -20,24 +26,21 @@ logging.basicConfig(
 logger = logging.getLogger("ainewsbot")
 
 
-def main():
+def main() -> None:
     load_dotenv()
 
-    # ---- Step 1: 从 Twitter List 拉取最新 20 条推文 ----
-    logger.info("====== Step 1/3: 获取 Twitter 推文 ======")
-    tweets = fetch_tweets()
-    if not tweets:
-        logger.warning("未获取到任何推文，流程结束")
+    logger.info("====== Step 1/3: 多源聚合 ======")
+    items = fetch_all()
+    if not items:
+        logger.warning("所有数据源均无输出，流程结束")
         return
 
-    # ---- Step 2: MiniMax M2.5 筛选 + 改写 ----
-    logger.info("====== Step 2/3: AI 筛选与改写 ======")
-    processed = process_content(tweets)
+    logger.info("====== Step 2/3: AI 筛选 + 双线改写 ======")
+    processed = process_content(items)
     if not processed:
         logger.warning("AI 未返回有效结果，流程结束")
         return
 
-    # ---- Step 3: 写入 Notion 数据库 ----
     logger.info("====== Step 3/3: 写入 Notion ======")
     results = save_to_notion(processed)
 
