@@ -5,7 +5,7 @@
 本项目是一个基于 Python 的自动化脚本，目标是为「AI 自媒体 + 独立开发者情报」同时服务：
 
 1. **多源聚合**：定时聚合 5 个数据源 — Twitter List / Hacker News / Product Hunt / GitHub Trending / Reddit（多 subreddit）。每个源失败不影响其他源。所有源统一归一为 `NormalizedItem` 结构（见 `modules/sources/base.py`）。
-2. **AI 双线筛选与改写**：调用 MiniMax M2.5，从候选条目中筛选 `AI_PICK_LIMIT`（默认 5）条最高价值条目，并为每条**同时**产出：
+2. **AI 双线筛选与改写**：调用 MiniMax M2.7（默认，可通过 `MINIMAX_MODEL` 切到旧版 M2.5），从候选条目中筛选 `AI_PICK_LIMIT`（默认 5）条最高价值条目，并为每条**同时**产出：
    - 「小白副业党线」（consumer_line）：3 备选爆款标题 + 痛点引入 + 原文精译 + 大白话解法 + 搞钱 SOP + 互动钩子 + 3-4 张配图 prompt
    - 「独立开发者线」（builder_line）：商业机会 + 用户痛点 + 复刻路径 + 差异化建议 + 商业模式 + 下一步动作
    - 共用字段：`target_audience` + `recommendation_reason`（仿 BuilderPulse 一句话推荐）+ `anti_conventional_angle`（反差角度）+ `tags`
@@ -82,7 +82,7 @@
 
 ## 🔌 API 选型
 
-- **LLM**：MiniMax M2.5（OpenAI 兼容格式，调成本极低且中文网感好）
+- **LLM**：MiniMax M2.7（OpenAI 兼容格式，自带 interleaved thinking，中文网感好；可用 `MINIMAX_MODEL` 切回 M2.5）
 - **数据存储**：Notion API（Integration Token + 共享数据库）
 - 其他数据源端点见上文
 
