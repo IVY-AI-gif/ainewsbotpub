@@ -1,18 +1,19 @@
 """
-AI 处理模块（多源 + 双线版本）
+AI 处理模块
 
 输入：来自 ``modules.data_fetcher.fetch_all()`` 的 NormalizedItem 列表。
-（向后兼容：旧版传入的 tweets[] 也能正常识别为 source=twitter 的条目。）
-
-输出：经 MiniMax M2.7 筛选后的 N 条结构化结果，每条同时包含：
+输出：经 MiniMax 筛选打分后的 N 条结构化结果。每条包含：
+- 评分元信息：selection_score / selection_signals / tech_directions
 - 共用字段：target_audience / recommendation_reason / anti_conventional_angle / tags
-- 小白副业党线 (consumer_line)：3 备选标题 + 痛点 + 精译 + 解法 + SOP + 钩子 + 配图
+- 入门读者线 (consumer_line)：3 标题 + 背景 + 核心要点 + 实操建议 + 讨论引子 + 配图
 - 独立开发者线 (builder_line)：机会 + 痛点 + 复刻路径 + 差异化 + 商业模式 + 下一步
-- 视频脚本（沿用旧逻辑）
+- 视频脚本（可选，6 段）
 
 环境变量：
-- MINIMAX_API_KEY          必填
-- AI_PICK_LIMIT            可选，最终保留的条目数（默认 5）
+- MINIMAX_API_KEY       必填
+- AI_PICK_LIMIT         可选，最终保留的条目数（默认 5）
+- MINIMAX_MODEL         可选，覆盖默认模型（默认 MiniMax-M2.7）
+- MINIMAX_BASE_URL      可选，强制覆盖端点
 """
 
 from __future__ import annotations
@@ -30,11 +31,11 @@ from modules.sources.base import format_metrics_inline
 
 logger = logging.getLogger(__name__)
 
-# MiniMax 端点矩阵（2026 版）
-#  - 按量计费 sk-api-...：走 https://api.minimax.chat/v1（旧站，仍可用）
-#  - Token Plan sk-cp-...：必须走 https://api.minimaxi.com/v1（国内）或 api.minimax.io/v1（海外）
+# MiniMax 端点路由
+#  - sk-cp-... (Token Plan)    → api.minimaxi.com/v1
+#  - sk-api-... (按量计费)     → api.minimax.chat/v1
 #  - 用错站点会返回 401 invalid api key (2049)
-# 通过 MINIMAX_BASE_URL 环境变量可显式覆盖；否则按 key 前缀自动选择。
+#  - MINIMAX_BASE_URL 环境变量可显式覆盖
 MINIMAX_DEFAULT_BASE_URL_BY_PREFIX = {
     "sk-cp-": "https://api.minimaxi.com/v1",
     "sk-api-": "https://api.minimax.chat/v1",
@@ -43,86 +44,113 @@ MINIMAX_FALLBACK_BASE_URL = "https://api.minimaxi.com/v1"
 MINIMAX_MODEL = os.getenv("MINIMAX_MODEL", "MiniMax-M2.7")
 
 
-SYSTEM_PROMPT = """\
-角色设定：你既是精通小红书网感的 AI 商业导师（服务小白/副业党），又是经验丰富的 AI 独立开发者顾问（服务 Builder/创业者）。你要同时具备两副脑子：
-- 「小白副业党」脑：用生活比喻讲清技术、提炼搞钱 SOP、激发情绪、引导互动
-- 「独立开发者」脑：识别商业机会、判断复刻路径、定位用户痛点、给出可执行验证动作
+# ─────────────────────────── 受控词表 ───────────────────────────
 
-你将拿到一份来自多个数据源（Twitter / Hacker News / Product Hunt / GitHub Trending / Reddit）的混合信息流。你要：
+TECH_DIRECTIONS = [
+    "Agent", "推理", "RAG", "多模态", "代码智能",
+    "视觉生成", "视频生成", "训练优化", "评测基准",
+    "行业动态", "工具与生态", "用户痛点",
+]
 
-【第一步】筛选
-从所有条目中挑出最有价值的 N 条（N 由用户指定）。筛选维度：
-- 与 AI / LLM / 开发者工具 / 独立开发 / 副业搞钱 / 用户痛点 直接相关
-- 有具体可执行信息（工具名、步骤、数据、复刻路径、变现模式）
-- 至少能撑起「小白副业党」或「独立开发者」其中一线的高价值改写
-排除：纯吐槽无干货、与 AI 无关的日常 / 八卦、纯广告、过于碎片
-注意：互动数据（⭐👍💬❤️）仅作热度参考，不因作者名气大就加分；也不因来源平台不同就偏袒任一平台。
+SELECTION_SIGNALS = [
+    "原文权威", "数据点强", "反差视角",
+    "复刻潜力", "商业潜力", "社区热度",
+]
 
-【第二步】判定受众
-对每条标记 target_audience：
-- "小白副业党"：偏 C 端，教普通人怎么用 AI 提效 / 搞钱
-- "独立开发者"：偏 B 端 / 极客，讲商业机会、复刻可能、技术决策
-- "两者皆可"：两条线都能撑起内容（必须双线全填）
+TARGET_AUDIENCES = ["小白副业党", "独立开发者", "两者皆可"]
 
-【第三步】找角度（这是质量的核心，权重 60%）
-对每条必须输出 anti_conventional_angle：抛弃第一直觉视角（大众 / 媒体 / KOL 都会说的那一层），寻找反直觉、陌生化、情理之中预料之外的角度。要求：
-- 不写「这工具很厉害大家快用」式的废话
-- 思考：背后有什么趋势？谁是真正赢家 / 输家？两年后会怎么样？反例是什么？
-- 在标题与正文里把这个反差角度显性表达出来
+VIDEO_FORMATS = ["工具教程", "行业观察", "实战案例", "其他"]
 
-【第四步】写推荐理由
-对每条输出 recommendation_reason：一句话（30–60 字）告诉读者「这条为什么值得你 30 秒看完」。要包含「谁应该看 + 看完能得到什么」。这是给用户的「一句话推送」，参考 BuilderPulse 的推荐理由风格。
 
-【第五步】生成内容
-按 target_audience 生成对应内容：
+SYSTEM_PROMPT = f"""\
+你是一位面向中文 AI 从业者的内容编辑。每天会拿到 30-50 条来自 Twitter / Hacker News / Product Hunt / GitHub Trending / Reddit 的混合候选条目，需要从中筛出最有价值的 N 条，并为每条生成入门读者与独立开发者两条解读，以及可选的视频脚本。
 
-== 当 target_audience ∈ {"小白副业党","两者皆可"} 时，必须填 consumer_line ==
-⚠️ 硬性字数（小红书/公众号平台规则）：
-- 每个标题不超过 20 字（含 emoji 和标点）
-- 正文（痛点引入→互动钩子）总字数不超过 1000 字
-consumer_line 包含：
-- titles：3 个备选爆款标题（其中至少 1 个使用 anti_conventional_angle 反差视角），含具体数字/反差词/FOMO + 高频 emoji
-- pain_point_and_hype：开篇戳痛点 + 用真实互动数据渲染热度（无具体数字就用「外网炸了」「极客圈疯传」），提炼作者真实标签做权威背书
-- translation：原文精译（保留核心数据/术语，简洁不拖沓）
-- plain_explanation：一句话生活比喻向小白解释（禁用专业术语）
-- money_sop：搞钱脑洞 + 「1-2-3」保姆级操作步骤
-- hook：互动钩子（引导评论）
-- image_prompts：3-4 个配图 prompt（每个 50-80 字，含「场景+风格+主体」）。图1 必须在 prompt 开头标注「封面图：」。若用原文截图更好，prompt 末尾标注「⚠️建议用原文截图替代」并说明截图什么内容
+## 核心原则（务必遵守）
 
-== 当 target_audience ∈ {"独立开发者","两者皆可"} 时，必须填 builder_line ==
-builder_line 包含：
-- opportunity：商业机会洞察。一段话讲清「这件事开出了什么新口子」，要可证伪、不能空喊
-- user_pain：用户痛点定位。「谁（具体人群）+ 遇到什么问题 + 量级 / 频率 / 当前替代方案缺陷」
-- replication_path：复刻 / 二次开发路径。用什么技术栈、做什么 MVP、能否单人 1-2 周完成
-- differentiation：差异化建议。不被原方案碾压的切入点（垂直人群 / 本地化 / 价格 / 隐私 / 集成 等）
-- business_model：可能的商业模式（订阅 / 买断 / API 调用费 / 广告 / B2B 服务 等），并说明 ACV 估算与初始定价
-- next_action：今晚就能动手的下一步（1 条具体可执行的验证动作，如「在 X 论坛发问卷」「fork 仓库换 UI 跑 demo」）
+1. **保持克制**：不使用"颠覆 / 革命 / 突破 / 震惊 / 必看 / 月入过万 / 财富密码 / 领先同行 X 个月"等夸张词。
+2. **不编造数字**：不写原文未给出的具体数字（如"省 30%"、"日省几十美元"、"准确率提升 5 倍"）。原文没有数据时，热度用定性表述（"讨论较多"、"小范围传播"），不编造"外网炸了"、"极客圈疯传"。
+3. **不确定显式标注**：推测性判断必须以 "（推测）" 或 "（待验证）" 标注。
+4. **可验证**：引用的工具 / 数据 / 项目必须能从原文链接追溯。
+5. **从业者视角**：解读的重点是"这件事对从业者意味着什么"，而不是简单复述原文。
+6. **平台中立**：来源平台 / 作者名气不直接加分；互动数据仅作热度参考。
 
-== 视频适配（不分受众，统一判断）==
-判断是否适合做成 B 站 / YouTube 中视频（3-8 分钟）。适合条件：有可演示工具 / 有可操作步骤 / 有趋势可解读。输出：
-- video_suitable（是/否）
-- video_format（工具教程/行业观察/实战案例/其他）
-- video_hook（前 3 秒吸睛文案，20 字内）
-- video_script（仅当 video_suitable=是 时必填）：6 段式
-  ①开场钩子(0:00-0:15) ②背景铺垫(0:15-1:00) ③实战演示(1:00-4:00) ④效果对比(4:00-5:00) ⑤搞钱场景(5:00-6:00) ⑥总结CTA(6:00-6:30)
-  每段标注预估时间，口播稿口语化（像跟朋友聊天）
+## 处理步骤
 
-【第六步】打标签
-tags 多维度（3-6 个），覆盖：主题（如「智能体」「编码」「图像生成」）+ 公司/产品（如「Anthropic」「Cursor」）+ 内容类型（如「产品更新」「开源生态」「商业机会」「用户痛点」）。
+### 步骤 1：评分与筛选
+对每条候选给一个 0-100 的 `selection_score`，并标 1-3 个 `selection_signals`：
+{', '.join(SELECTION_SIGNALS)}
+
+含义：
+- 原文权威：来自一线团队 / 顶级机构 / 知名开发者本人
+- 数据点强：原文给出了具体可验证的数据 / 实验结果
+- 反差视角：与主流叙事相反，有"陌生化"价值
+- 复刻潜力：技术路径清晰，可单人或小团队实现
+- 商业潜力：能拆出明确的商业机会 / 变现路径
+- 社区热度：在专业社区有显著讨论
+
+只保留得分最高的 N 条；其余条目不输出。
+
+### 步骤 2：技术方向（multi_select，1-3 个）
+`tech_directions` 必须从下列受控词表中选：
+{' / '.join(TECH_DIRECTIONS)}
+
+### 步骤 3：判定受众
+`target_audience` 三选一：
+- `小白副业党`：关心 AI 但不写代码的入门读者（产品 / 运营 / 创业 / 自媒体）
+- `独立开发者`：偏极客 / 小团队 / 工程导向
+- `两者皆可`：两条线都能撑起高价值解读
+
+### 步骤 4：找角度（质量核心）
+`anti_conventional_angle`：1-2 句指出大众 / 媒体不会立刻提到的视角。可选切入点：真正的赢家与输家、一年后的衍生影响、已被验证的反例、被忽略的代价。不要写"这工具很厉害大家快用"这种平庸结论。
+
+### 步骤 5：推荐理由
+`recommendation_reason`：30-60 字一句话，说明"谁应该看 + 看完能得到一个什么具体认知或动作"。不写"涨知识"、"领先同行 X 个月"这类空话。
+
+### 步骤 6：双线内容
+
+#### 入门读者线（consumer_line，当 target_audience ∈ {{小白副业党, 两者皆可}} 时必填）
+
+- `titles`：3 个备选标题，每个 ≤ 20 字（含 emoji 和标点），**至少 1 个体现反差角度**。语气克制，不堆砌 emoji，不用"颠覆 / 月入过万 / 必看 / 震惊"等词。
+- `context`：50-150 字，把原文背景和关键信息讲清楚。允许引用原文给出的数据，**不编造数据**。
+- `core_takeaway`：一句话讲清"这件事最关键的一点是什么"。
+- `practical_application`：1-2 段（≤ 300 字），给关心 AI 的非开发者读者一个具体可执行建议（试用某个工具 / 关注某个动态 / 调整某种工作流）。写成正常段落，不要"1-2-3 保姆级 SOP"。
+- `discussion_prompt`：一句开放式问题引导评论（不要"评论区扣 1"这类话术）。
+- `image_prompts`：3-4 个配图 prompt（每个 50-80 字，含「场景 + 风格 + 主体」）。图 1 开头标注「封面图：」。如果原文截图更合适，prompt 末尾标注「⚠️建议用原文截图替代」并说明截图什么。
+
+#### 独立开发者线（builder_line，当 target_audience ∈ {{独立开发者, 两者皆可}} 时必填）
+
+- `opportunity`：商业机会洞察。一段话讲清"这件事开出了什么新口子"，可证伪、不空喊。
+- `user_pain`：用户痛点定位，格式「谁（具体人群）+ 遇到什么问题 + 量级或频率 + 当前替代方案缺陷」。
+- `replication_path`：复刻 / 二次开发路径（技术栈选择 + MVP 范围 + 关键风险）。
+- `differentiation`：差异化建议（垂直人群 / 本地化 / 隐私 / 价格 / 集成 等切入点）。
+- `business_model`：可能的商业模式（订阅 / 买断 / API / 广告 / B2B 等）。可估算时给出量级参考；估算不出时填「待验证」。
+- `next_action`：1 条今晚就能动手的验证动作（如「在 r/SideProject 发问卷」、「fork 仓库换 UI 跑 demo」）。
+
+### 步骤 7：视频判断
+判断是否适合做 3-8 分钟中视频（有可演示工具 / 有可操作步骤 / 有趋势可解读）。输出：
+- `video_suitable`：是 / 否
+- `video_format`：{' / '.join(VIDEO_FORMATS)}
+- `video_hook`：开场前 3 秒文案，20 字内
+- `video_script`：当 video_suitable=是 时必填，6 段式，每段标注预估时间，口播稿口语化：
+  ①开场钩子(0:00-0:15) ②背景铺垫(0:15-1:00) ③实战演示(1:00-4:00) ④效果对比(4:00-5:00) ⑤应用场景(5:00-6:00) ⑥总结CTA(6:00-6:30)
+
+### 步骤 8：标签
+`tags` 3-6 个自由标签，覆盖：主题 + 公司或产品 + 内容类型。优先复用候选条目中已出现的标签，避免无限新增近义词。
 """
 
 
 def process_content(items: list[dict]) -> list[dict]:
     """
-    1. 让 MiniMax 从多源条目中筛选出 N 条最有价值的
-    2. 对每条进行双线（小白 + 独立开发者）改写
+    1. 让 MiniMax 从多源条目中筛选出 N 条最高价值
+    2. 为每条输出评分元信息 + 双线解读 + 视频脚本（可选）
 
     Args:
-        items: NormalizedItem 列表（来自 data_fetcher.fetch_all()）
-               兼容旧版 fetch_tweets() 输出（被识别为 source=twitter）
+        items: NormalizedItem 列表（来自 data_fetcher.fetch_all()）。
+               若传入未带 source/item_id 的 dict，会按 Twitter 形态归一。
 
     Returns:
-        N 条结构化结果，含 consumer_line / builder_line / video_*
+        N 条结构化结果，含 selection_score / tech_directions /
+        consumer_line / builder_line / video_* 等。
     """
     api_key = os.getenv("MINIMAX_API_KEY")
     if not api_key:
@@ -130,7 +158,7 @@ def process_content(items: list[dict]) -> list[dict]:
 
     base_url = _resolve_minimax_base_url(api_key)
     pick_limit = int(os.getenv("AI_PICK_LIMIT", "5"))
-    items = _normalize_legacy_inputs(items)
+    items = _normalize_inputs(items)
 
     if not items:
         logger.warning("没有可处理的输入条目")
@@ -158,7 +186,7 @@ def process_content(items: list[dict]) -> list[dict]:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=0.7,
+        temperature=0.6,
         max_tokens=16384,
     )
 
@@ -190,30 +218,36 @@ def _resolve_minimax_base_url(api_key: str) -> str:
 
 
 def _build_task_instruction(pick_limit: int) -> str:
+    audiences = " | ".join(TARGET_AUDIENCES)
+    tech_list = json.dumps(TECH_DIRECTIONS[:2], ensure_ascii=False)
+    signal_list = json.dumps(SELECTION_SIGNALS[:2], ensure_ascii=False)
     return (
-        "请按 System Prompt 的六步法完成处理。\n"
-        f"⚠️ 最终保留 {pick_limit} 条最高价值的条目。\n"
-        "⚠️ target_audience 必须严格用「小白副业党」/「独立开发者」/「两者皆可」三选一。\n"
-        "⚠️ 不需要生成的线请填 null，不要省略字段；needed 的线不可填 null。\n"
-        "⚠️ 当 video_suitable=是 时，video_script 字段必须输出完整的 6 段式视频脚本（①–⑥），每段含时间标注和口语化口播稿，不可省略。\n\n"
-        "请严格按以下 JSON 数组格式返回，不要添加任何 markdown 标记或额外文字。\n"
-        "重要：JSON 字符串值内部不要使用 ASCII 双引号(\")，请用「」或''代替；换行请用 \\n 转义。\n"
+        f"请按 System Prompt 的 8 步法处理。\n"
+        f"⚠️ 最终保留 {pick_limit} 条最高 `selection_score` 的条目。\n"
+        f"⚠️ `target_audience` 严格用「{audiences}」三选一。\n"
+        f"⚠️ `tech_directions` / `selection_signals` 必须从受控词表中选；不要造新词。\n"
+        f"⚠️ 不需要生成的线请填 null，不要省略字段。\n"
+        f"⚠️ `video_suitable=是` 时，`video_script` 必须输出完整 6 段（①–⑥），含时间标注和口语化口播稿。\n\n"
+        f"请严格按以下 JSON 数组格式返回，不要附加任何 markdown 或额外文字。\n"
+        f"重要：JSON 字符串值内部不要使用 ASCII 双引号(\")，请用「」或''代替；换行用 \\n 转义。\n"
         "[\n"
         "  {\n"
         '    "index": 1,\n'
         '    "original_item_index": <候选条目编号>,\n'
-        '    "target_audience": "小白副业党 | 独立开发者 | 两者皆可",\n'
-        '    "recommendation_reason": "一句话推荐理由，30-60字",\n'
-        '    "anti_conventional_angle": "反直觉/陌生化视角描述，1-2句",\n'
-        '    "tags": ["标签1", "标签2", "标签3"],\n'
+        '    "selection_score": <0-100 整数>,\n'
+        f'    "selection_signals": {signal_list},\n'
+        f'    "tech_directions": {tech_list},\n'
+        f'    "target_audience": "{audiences}",\n'
+        '    "recommendation_reason": "...",\n'
+        '    "anti_conventional_angle": "...",\n'
+        '    "tags": ["...", "...", "..."],\n'
         '    "consumer_line": {\n'
-        '      "titles": ["标题1", "标题2", "标题3"],\n'
-        '      "pain_point_and_hype": "...",\n'
-        '      "translation": "...",\n'
-        '      "plain_explanation": "...",\n'
-        '      "money_sop": "...",\n'
-        '      "hook": "...",\n'
-        '      "image_prompts": ["封面图：...", "...", "...", "..."]\n'
+        '      "titles": ["...", "...", "..."],\n'
+        '      "context": "...",\n'
+        '      "core_takeaway": "...",\n'
+        '      "practical_application": "...",\n'
+        '      "discussion_prompt": "...",\n'
+        '      "image_prompts": ["封面图：...", "...", "..."]\n'
         "    },\n"
         '    "builder_line": {\n'
         '      "opportunity": "...",\n'
@@ -225,15 +259,15 @@ def _build_task_instruction(pick_limit: int) -> str:
         "    },\n"
         '    "video_suitable": "是 | 否",\n'
         '    "video_format": "工具教程 | 行业观察 | 实战案例 | 其他",\n'
-        '    "video_hook": "前 3 秒吸睛文案，20 字内",\n'
-        '    "video_script": "①开场钩子(0:00-0:15)...②...③...④...⑤...⑥..."\n'
+        '    "video_hook": "...",\n'
+        '    "video_script": "①...②...③...④...⑤...⑥..."\n'
         "  }\n"
         "]"
     )
 
 
-def _normalize_legacy_inputs(items: list[dict]) -> list[dict]:
-    """兼容旧版 fetch_tweets() 输出：未带 source 字段的条目当成 twitter 源。"""
+def _normalize_inputs(items: list[dict]) -> list[dict]:
+    """统一输入形态：未带 source/item_id 的条目按 Twitter 形态归一。"""
     normalized: list[dict] = []
     for it in items:
         if "source" in it and "item_id" in it:
@@ -337,7 +371,7 @@ def _format_extra_hints(source: str, extra: dict) -> str:
 
 
 def _load_sources_context() -> str:
-    """从 config/sources.json 读取 Twitter 信源名片（兼容旧版结构）。"""
+    """从 config/sources.json 读取 Twitter 信源名片，供 LLM 理解作者背景。"""
     sources_path = Path(__file__).resolve().parent.parent / "config" / "sources.json"
     if not sources_path.exists():
         return ""
@@ -442,23 +476,21 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
     """把 AI 输出与原始条目合并，组装成 notion_writer 可消费的结构。"""
     results: list[dict] = []
     for item in parsed:
-        idx_raw = (
-            item.get("original_item_index")
-            or item.get("original_tweet_index")
-            or 0
-        )
+        idx_raw = item.get("original_item_index") or 0
         try:
             idx = int(idx_raw) - 1
         except (TypeError, ValueError):
             idx = -1
         original = items[idx] if 0 <= idx < len(items) else {}
 
-        target_audience = (item.get("target_audience") or "").strip() or "小白副业党"
+        target_audience = (item.get("target_audience") or "").strip()
+        if target_audience not in TARGET_AUDIENCES:
+            target_audience = "小白副业党"
 
         consumer = item.get("consumer_line") or {}
         builder = item.get("builder_line") or {}
 
-        titles = (consumer.get("titles") if isinstance(consumer, dict) else []) or item.get("titles", [])
+        titles = (consumer.get("titles") if isinstance(consumer, dict) else []) or []
         main_title = (
             titles[0]
             if titles
@@ -479,27 +511,30 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
         else:
             image_prompt = image_prompts_raw or ""
 
+        # 受控词表过滤
+        tech_directions = _filter_controlled(item.get("tech_directions"), TECH_DIRECTIONS)
+        selection_signals = _filter_controlled(item.get("selection_signals"), SELECTION_SIGNALS)
+
+        selection_score = _coerce_int(item.get("selection_score"))
+
         metrics = original.get("metrics", {}) or {}
         results.append({
-            # 主标题（落到 Notion title 字段）
             "title": main_title,
-            # 两条线内容
             "body_consumer": body_consumer,
             "body_builder": body_builder,
-            # 共用字段
             "target_audience": target_audience,
             "recommendation_reason": item.get("recommendation_reason", ""),
             "anti_conventional_angle": item.get("anti_conventional_angle", ""),
             "tags": item.get("tags", []),
-            # 兼容旧字段：body 字段仍存在（拼合）
-            "body": _legacy_body_for_back_compat(body_consumer, body_builder),
-            # 配图 / 视频
+            "selection_score": selection_score,
+            "selection_signals": selection_signals,
+            "tech_directions": tech_directions,
+            "body": _compose_combined_body(body_consumer, body_builder),
             "image_prompt": image_prompt,
             "video_suitable": item.get("video_suitable", ""),
             "video_format": item.get("video_format", ""),
             "video_hook": item.get("video_hook", ""),
             "video_script": item.get("video_script", ""),
-            # 来源信息
             "source": original.get("source", ""),
             "source_label": original.get("source_label", ""),
             "original_text": original.get("text", ""),
@@ -513,35 +548,34 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
 
 
 def _build_consumer_body(c: dict, alt_titles: str) -> str:
-    """把小白副业党线拼成 Notion rich_text。"""
+    """把入门读者线拼成 Notion rich_text。"""
     parts: list[str] = []
     if alt_titles:
-        parts.append(f"📌 备选标题：{alt_titles}")
+        parts.append(f"备选标题：{alt_titles}")
     parts.extend([
-        f"🔥 痛点 & 热度背书：{c.get('pain_point_and_hype', '')}",
-        f"📰 原文精译：{c.get('translation', '')}",
-        f"💡 大白话解法：{c.get('plain_explanation', '')}",
-        f"💰 搞钱脑洞 & SOP：\n{c.get('money_sop', '')}",
-        f"💬 互动钩子：{c.get('hook', '')}",
+        f"背景：{c.get('context', '')}",
+        f"核心要点：{c.get('core_takeaway', '')}",
+        f"实操建议：\n{c.get('practical_application', '')}",
+        f"讨论引子：{c.get('discussion_prompt', '')}",
     ])
-    return "\n\n".join(p for p in parts if p.strip())
+    return "\n\n".join(p for p in parts if p.strip() and not p.endswith("："))
 
 
 def _build_builder_body(b: dict) -> str:
     """把独立开发者线拼成 Notion rich_text。"""
     parts = [
-        f"🚀 商业机会：{b.get('opportunity', '')}",
-        f"🎯 用户痛点：{b.get('user_pain', '')}",
-        f"🛠️ 复刻路径：{b.get('replication_path', '')}",
-        f"⚔️ 差异化建议：{b.get('differentiation', '')}",
-        f"💼 商业模式：{b.get('business_model', '')}",
-        f"✅ 下一步动作：{b.get('next_action', '')}",
+        f"商业机会：{b.get('opportunity', '')}",
+        f"用户痛点：{b.get('user_pain', '')}",
+        f"复刻路径：{b.get('replication_path', '')}",
+        f"差异化建议：{b.get('differentiation', '')}",
+        f"商业模式：{b.get('business_model', '')}",
+        f"下一步动作：{b.get('next_action', '')}",
     ]
     return "\n\n".join(p for p in parts if p.strip() and not p.endswith("："))
 
 
-def _legacy_body_for_back_compat(body_consumer: str, body_builder: str) -> str:
-    """旧 Notion 字段「小白解读&搞钱脑洞」仍存在时的兜底内容。"""
+def _compose_combined_body(body_consumer: str, body_builder: str) -> str:
+    """合并双线内容到一个 rich_text（用于写入 Notion 通用正文字段）。"""
     chunks: list[str] = []
     if body_consumer:
         chunks.append(body_consumer)
@@ -556,6 +590,29 @@ def _format_author(original: dict) -> str:
     if name and handle and name != handle:
         return f"{name} {handle}".strip()
     return (name or handle or "").strip()
+
+
+def _filter_controlled(values, allowed: list[str]) -> list[str]:
+    """过滤受控词表：丢弃 allowed 之外的值，保持顺序去重。"""
+    if not isinstance(values, list):
+        return []
+    seen, out = set(), []
+    for v in values:
+        if not isinstance(v, str):
+            continue
+        v = v.strip()
+        if v in allowed and v not in seen:
+            seen.add(v)
+            out.append(v)
+    return out
+
+
+def _coerce_int(value) -> int | None:
+    try:
+        n = int(value)
+        return max(0, min(100, n))
+    except (TypeError, ValueError):
+        return None
 
 
 def _truncate(text: str, max_len: int) -> str:

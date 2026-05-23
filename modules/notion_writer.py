@@ -1,13 +1,12 @@
 """
-Notion 写入模块（多源 + 双线版本）
+Notion 写入模块
 
-将 ai_processor 输出的结构化内容写入 Notion 数据库：
-- 属性字段：标题、推荐理由、反差角度、适合人群、双线摘要、来源、tags、视频元数据
-- 页面正文：完整的双线内容（小白线 / 独立开发者线）+ 视频脚本（含适合视频时）
+把 ai_processor 输出的结构化内容写入 Notion 数据库：
+- 属性字段：标题、推荐理由、反差角度、适合人群、技术方向、入选分数、入选信号、双线摘要、来源、tags、视频元数据
+- 页面正文：双线内容（入门读者线 / 独立开发者线）+ 视频脚本（适合视频时）
 
-兼容性：
-- 旧 Notion 数据库的字段（小白解读&搞钱脑洞、原文内容、原文链接 等）仍正常写入
-- 新增字段会通过 databases.update 自动创建（已存在则跳过）
+字段同步：脚本启动时会调用 `databases.update` 自动 ensure 所有需要的属性；
+已存在则跳过、不会覆盖既有数据。
 """
 
 from __future__ import annotations
@@ -20,11 +19,32 @@ from typing import Any
 
 from notion_client import Client
 
+from modules.ai_processor import (
+    SELECTION_SIGNALS,
+    TARGET_AUDIENCES,
+    TECH_DIRECTIONS,
+    VIDEO_FORMATS,
+)
+
 logger = logging.getLogger(__name__)
 
 
+# 通用色板（按受控词表顺序循环）
+_PALETTE = [
+    "blue", "green", "orange", "purple", "pink",
+    "yellow", "red", "brown", "gray", "default",
+]
+
+
+def _select_options(values: list[str]) -> list[dict]:
+    return [
+        {"name": name, "color": _PALETTE[i % len(_PALETTE)]}
+        for i, name in enumerate(values)
+    ]
+
+
 AUTO_PROPERTIES: dict[str, dict] = {
-    # —— 视频元数据 ——
+    # 视频元数据
     "适合视频": {
         "select": {
             "options": [
@@ -33,40 +53,25 @@ AUTO_PROPERTIES: dict[str, dict] = {
             ]
         },
     },
-    "视频形式": {
-        "select": {
-            "options": [
-                {"name": "工具教程", "color": "blue"},
-                {"name": "行业观察", "color": "purple"},
-                {"name": "实战案例", "color": "orange"},
-                {"name": "其他", "color": "gray"},
-            ]
-        },
-    },
+    "视频形式": {"select": {"options": _select_options(VIDEO_FORMATS)}},
     "视频开场钩子": {"rich_text": {}},
-    # —— 引用推文 ——
+
+    # 引用推文
     "引用原文": {"rich_text": {}},
     "引用作者": {"rich_text": {}},
-    # —— 多源 + 双线新字段 ——
+
+    # 评分元信息
+    "入选分数": {"number": {"format": "number"}},
+    "入选信号": {"multi_select": {"options": _select_options(SELECTION_SIGNALS)}},
+    "技术方向": {"multi_select": {"options": _select_options(TECH_DIRECTIONS)}},
+
+    # 解读字段
     "推荐理由": {"rich_text": {}},
     "反差角度": {"rich_text": {}},
-    "适合人群": {
-        "select": {
-            "options": [
-                {"name": "小白副业党", "color": "pink"},
-                {"name": "独立开发者", "color": "blue"},
-                {"name": "两者皆可", "color": "purple"},
-            ]
-        },
-    },
+    "适合人群": {"select": {"options": _select_options(TARGET_AUDIENCES)}},
     "独立开发者解读": {"rich_text": {}},
     "互动指标": {"rich_text": {}},
 }
-
-PLATFORM_OPTIONS = (
-    "Twitter/X", "Hacker News", "Product Hunt",
-    "GitHub Trending", "Reddit",
-)
 
 
 def ensure_auto_properties() -> bool:
@@ -83,10 +88,6 @@ def ensure_auto_properties() -> bool:
     except Exception as e:
         logger.warning("自动字段同步失败（可能部分已存在）: %s", e)
         return False
-
-
-# 向后兼容旧函数名
-ensure_video_properties = ensure_auto_properties
 
 
 def save_to_notion(items: list[dict]) -> list[dict]:
@@ -124,13 +125,12 @@ def save_to_notion(items: list[dict]) -> list[dict]:
 # ─────────────────────────── 内部实现 ───────────────────────────
 
 def _create_page(notion: Client, database_id: str, item: dict) -> dict:
-    """根据多源 + 双线结构构造 Notion Page 并创建。"""
+    """根据双线结构构造 Notion Page 并创建。"""
     title = item.get("title", "") or "（无标题）"
 
     body_consumer = item.get("body_consumer", "") or ""
     body_builder = item.get("body_builder", "") or ""
-
-    legacy_body = item.get("body", "") or _compose_legacy_body(body_consumer, body_builder)
+    combined_body = item.get("body", "") or _compose_combined_body(body_consumer, body_builder)
 
     source_label = item.get("source_label") or "Twitter/X"
     target_audience = item.get("target_audience", "") or ""
@@ -139,8 +139,9 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
 
     base_props: dict[str, Any] = {
         "爆款标题": {"title": [{"text": {"content": _truncate(title, 100)}}]},
+        # 入门读者线写入既有的「小白解读&搞钱脑洞」字段（字段名为历史命名，内容为新版克制版解读）
         "小白解读&搞钱脑洞": {
-            "rich_text": [{"text": {"content": _truncate(body_consumer or legacy_body, 2000)}}],
+            "rich_text": [{"text": {"content": _truncate(body_consumer or combined_body, 2000)}}],
         },
         "独立开发者解读": {
             "rich_text": [{"text": {"content": _truncate(body_builder, 2000)}}],
@@ -174,8 +175,21 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
         "流程状态": {"status": {"name": "Drafting"}},
     }
 
-    if target_audience in ("小白副业党", "独立开发者", "两者皆可"):
+    if target_audience in TARGET_AUDIENCES:
         base_props["适合人群"] = {"select": {"name": target_audience}}
+
+    # 评分元信息
+    selection_score = item.get("selection_score")
+    if isinstance(selection_score, (int, float)):
+        base_props["入选分数"] = {"number": float(selection_score)}
+
+    selection_signals = [s for s in (item.get("selection_signals") or []) if s in SELECTION_SIGNALS]
+    if selection_signals:
+        base_props["入选信号"] = {"multi_select": [{"name": s} for s in selection_signals]}
+
+    tech_directions = [t for t in (item.get("tech_directions") or []) if t in TECH_DIRECTIONS]
+    if tech_directions:
+        base_props["技术方向"] = {"multi_select": [{"name": t} for t in tech_directions]}
 
     quoted_text = item.get("quoted_text", "") or ""
     if quoted_text:
@@ -196,7 +210,7 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
     if video_suitable in ("是", "否"):
         base_props["适合视频"] = {"select": {"name": video_suitable}}
     video_format = item.get("video_format", "")
-    if video_format in ("工具教程", "行业观察", "实战案例", "其他"):
+    if video_format in VIDEO_FORMATS:
         base_props["视频形式"] = {"select": {"name": video_format}}
     video_hook = item.get("video_hook", "") or ""
     if video_hook:
@@ -222,6 +236,7 @@ def _create_page_with_field_fallback(notion: Client, database_id: str, props: di
         "引用原文", "引用作者",
         "推荐理由", "反差角度", "适合人群",
         "独立开发者解读", "互动指标",
+        "入选分数", "入选信号", "技术方向",
     )
     if any(k in err_str for k in optional_keys) or "property" in err_str.lower():
         for key in optional_keys:
@@ -239,28 +254,28 @@ def _append_body_blocks(notion: Client, page_id: str, item: dict):
 
     if recommendation or angle:
         blocks.append(_divider())
-        blocks.append(_heading2("⭐ 推荐理由 & 反差角度"))
+        blocks.append(_heading2("推荐理由 & 反差角度"))
         if recommendation:
-            blocks.append(_callout("🟢", recommendation))
+            blocks.append(_callout("📌", recommendation))
         if angle:
             blocks.append(_callout("💡", f"反差角度：{angle}"))
 
     body_consumer = (item.get("body_consumer") or "").strip()
     if body_consumer:
         blocks.append(_divider())
-        blocks.append(_heading2("🎀 小白副业党线"))
+        blocks.append(_heading2("入门读者视角"))
         blocks.extend(_paragraphs_from_text(body_consumer))
 
     body_builder = (item.get("body_builder") or "").strip()
     if body_builder:
         blocks.append(_divider())
-        blocks.append(_heading2("🚀 独立开发者线"))
+        blocks.append(_heading2("独立开发者视角"))
         blocks.extend(_paragraphs_from_text(body_builder))
 
     video_script = (item.get("video_script") or "").strip()
     if video_script:
         blocks.append(_divider())
-        blocks.append(_heading2("🎬 视频脚本"))
+        blocks.append(_heading2("视频脚本"))
         blocks.extend(_video_script_blocks(video_script))
 
     if not blocks:
@@ -362,7 +377,7 @@ def _format_metrics(metrics: dict) -> str:
     return " ".join(parts)
 
 
-def _compose_legacy_body(body_consumer: str, body_builder: str) -> str:
+def _compose_combined_body(body_consumer: str, body_builder: str) -> str:
     out: list[str] = []
     if body_consumer:
         out.append(body_consumer)
