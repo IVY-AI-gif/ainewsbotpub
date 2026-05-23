@@ -106,11 +106,19 @@ SYSTEM_PROMPT = f"""\
 ### 步骤 5：推荐理由
 `recommendation_reason`：30-60 字一句话，说明"谁应该看 + 看完能得到一个什么具体认知或动作"。不写"涨知识"、"领先同行 X 个月"这类空话。
 
-### 步骤 6：双线内容
+### 步骤 6：主标题
+`main_title`：本条的主标题，落到 Notion 数据库的 title 字段。要求：
+- 长度 ≤ 30 字（含 emoji 和标点）
+- 一句完整的话，**不能在中途断开**（如「某项目证明了……」必须把后半句写完）
+- 客观描述本条信息的核心事实或视角；语气克制
+- 不用"颠覆 / 必看 / 月入过万 / 领先同行 X 个月"等夸张词
+- 不论 `target_audience` 是什么，**始终必填**（独立开发者类条目也要有 main_title）
+
+### 步骤 7：双线内容
 
 #### 入门读者线（consumer_line，当 target_audience ∈ {{小白副业党, 两者皆可}} 时必填）
 
-- `titles`：3 个备选标题，每个 ≤ 20 字（含 emoji 和标点），**至少 1 个体现反差角度**。语气克制，不堆砌 emoji，不用"颠覆 / 月入过万 / 必看 / 震惊"等词。
+- `titles`：3 个备选小红书 / 公众号短图文标题，每个 ≤ 20 字（含 emoji 和标点），**至少 1 个体现反差角度**。这是给前端发布平台用的，与 `main_title` 互补。语气克制，不堆砌 emoji，不用"颠覆 / 月入过万 / 必看 / 震惊"等词。
 - `context`：50-150 字，把原文背景和关键信息讲清楚。允许引用原文给出的数据，**不编造数据**。
 - `core_takeaway`：一句话讲清"这件事最关键的一点是什么"。
 - `practical_application`：1-2 段（≤ 300 字），给关心 AI 的非开发者读者一个具体可执行建议（试用某个工具 / 关注某个动态 / 调整某种工作流）。写成正常段落，不要"1-2-3 保姆级 SOP"。
@@ -126,7 +134,7 @@ SYSTEM_PROMPT = f"""\
 - `business_model`：可能的商业模式（订阅 / 买断 / API / 广告 / B2B 等）。可估算时给出量级参考；估算不出时填「待验证」。
 - `next_action`：1 条今晚就能动手的验证动作（如「在 r/SideProject 发问卷」、「fork 仓库换 UI 跑 demo」）。
 
-### 步骤 7：视频判断
+### 步骤 8：视频判断
 判断是否适合做 3-8 分钟中视频（有可演示工具 / 有可操作步骤 / 有趋势可解读）。输出：
 - `video_suitable`：是 / 否
 - `video_format`：{' / '.join(VIDEO_FORMATS)}
@@ -134,7 +142,7 @@ SYSTEM_PROMPT = f"""\
 - `video_script`：当 video_suitable=是 时必填，6 段式，每段标注预估时间，口播稿口语化：
   ①开场钩子(0:00-0:15) ②背景铺垫(0:15-1:00) ③实战演示(1:00-4:00) ④效果对比(4:00-5:00) ⑤应用场景(5:00-6:00) ⑥总结CTA(6:00-6:30)
 
-### 步骤 8：标签
+### 步骤 9：标签
 `tags` 3-6 个自由标签，覆盖：主题 + 公司或产品 + 内容类型。优先复用候选条目中已出现的标签，避免无限新增近义词。
 """
 
@@ -222,9 +230,10 @@ def _build_task_instruction(pick_limit: int) -> str:
     tech_list = json.dumps(TECH_DIRECTIONS[:2], ensure_ascii=False)
     signal_list = json.dumps(SELECTION_SIGNALS[:2], ensure_ascii=False)
     return (
-        f"请按 System Prompt 的 8 步法处理。\n"
+        f"请按 System Prompt 的 9 步法处理。\n"
         f"⚠️ 最终保留 {pick_limit} 条最高 `selection_score` 的条目。\n"
         f"⚠️ `target_audience` 严格用「{audiences}」三选一。\n"
+        f"⚠️ `main_title` 必填（≤ 30 字，一句完整的话不能断尾），与 `consumer_line.titles` 互补。\n"
         f"⚠️ `tech_directions` / `selection_signals` 必须从受控词表中选；不要造新词。\n"
         f"⚠️ 不需要生成的线请填 null，不要省略字段。\n"
         f"⚠️ `video_suitable=是` 时，`video_script` 必须输出完整 6 段（①–⑥），含时间标注和口语化口播稿。\n\n"
@@ -238,11 +247,12 @@ def _build_task_instruction(pick_limit: int) -> str:
         f'    "selection_signals": {signal_list},\n'
         f'    "tech_directions": {tech_list},\n'
         f'    "target_audience": "{audiences}",\n'
+        '    "main_title": "≤30 字的完整标题，落到 Notion title 字段",\n'
         '    "recommendation_reason": "...",\n'
         '    "anti_conventional_angle": "...",\n'
         '    "tags": ["...", "...", "..."],\n'
         '    "consumer_line": {\n'
-        '      "titles": ["...", "...", "..."],\n'
+        '      "titles": ["≤20 字短标题1", "≤20 字短标题2", "≤20 字短标题3"],\n'
         '      "context": "...",\n'
         '      "core_takeaway": "...",\n'
         '      "practical_application": "...",\n'
@@ -491,14 +501,12 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
         builder = item.get("builder_line") or {}
 
         titles = (consumer.get("titles") if isinstance(consumer, dict) else []) or []
-        main_title = (
-            titles[0]
-            if titles
-            else (
-                (builder.get("opportunity", "")[:30] if isinstance(builder, dict) else "")
-                or original.get("title", "")
-                or "（无标题）"
-            )
+        # main_title 是顶层必填字段；缺失时按优先级 fallback，但不再硬切 opportunity 中段
+        main_title = _pick_main_title(
+            ai_main_title=item.get("main_title"),
+            consumer_titles=titles,
+            builder=builder if isinstance(builder, dict) else {},
+            original_title=original.get("title", ""),
         )
         alt_titles = " / ".join(titles[1:]) if len(titles) > 1 else ""
 
@@ -582,6 +590,46 @@ def _compose_combined_body(body_consumer: str, body_builder: str) -> str:
     if body_builder:
         chunks.append("———— 独立开发者视角 ————\n" + body_builder)
     return "\n\n".join(chunks)
+
+
+def _pick_main_title(
+    ai_main_title: str | None,
+    consumer_titles: list,
+    builder: dict,
+    original_title: str,
+) -> str:
+    """按优先级选 main_title，避免在句子中段硬切。
+
+    优先级：
+    1. LLM 顶层 `main_title` 字段（新 schema 强制必填，应当总是有值）
+    2. consumer_line.titles[0]（小红书短标题，≤20 字）
+    3. builder.opportunity 的第一个完整句子（按句号/换行切，最多 40 字）
+    4. 原始条目标题
+    5. 字面 "（无标题）"
+    """
+    if isinstance(ai_main_title, str) and ai_main_title.strip():
+        return ai_main_title.strip()
+    if consumer_titles and isinstance(consumer_titles[0], str) and consumer_titles[0].strip():
+        return consumer_titles[0].strip()
+    opp = (builder.get("opportunity", "") or "").strip()
+    if opp:
+        sentence = _first_complete_sentence(opp, max_len=40)
+        if sentence:
+            return sentence
+    if original_title.strip():
+        return original_title.strip()
+    return "（无标题）"
+
+
+def _first_complete_sentence(text: str, max_len: int = 40) -> str:
+    """取第一个完整句子（按中英文句号 / 换行切）。超过 max_len 时用省略号收尾，不在词中段切。"""
+    for sep in ("。", "！", "？", "\n", ". ", "; ", "；"):
+        idx = text.find(sep)
+        if 0 < idx <= max_len:
+            return text[: idx + (1 if sep in "。！？" else 0)].strip()
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1].rstrip() + "…"
 
 
 def _format_author(original: dict) -> str:
