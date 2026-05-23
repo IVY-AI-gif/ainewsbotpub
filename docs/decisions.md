@@ -197,3 +197,40 @@ Notion 的 `databases.update` 在已存在的 select option 上提供新 color �
 - 后续协作者读 repo 时看到的都是"项目当前状态"，不是"上一个人的待办"
 - 跨会话 / 跨 agent 的状态交接通过对话消息或 Issues 完成
 - 写本文档新条目时必须保持客观陈述风格，**禁用第二人称指令**（"你应该 ……"）和 agent 视角（"上一个 agent 留下"）
+
+---
+
+## 决策 8：用顶层 `main_title` 字段统一 Notion title 来源
+
+**状态**：✅ 已采用
+**日期**：2026-05
+
+### 背景
+早期 `_merge_with_originals` 选 title 的逻辑是：
+
+```python
+main_title = titles[0] if titles else builder.opportunity[:30] or ...
+```
+
+当 `target_audience=独立开发者` 时，`consumer_line` 为 null（按 prompt 要求），导致 `titles=[]`，直接走 `builder.opportunity[:30]` —— **在句子中段硬切 30 字**。实际写入 Notion 的标题变成「ZeroLang的出现填补了「专门为AI Agent工作流设」这种引号未闭合、句意不完整的片段。
+
+### 选项
+- A：让 `builder_line` 也产出标题字段 — schema 复杂、与 `consumer_line.titles` 概念重叠
+- B：让 `consumer_line.titles` 强制必填（不论 target_audience） — 概念混淆，"小红书短标题" 字段名与独立开发者场景不匹配
+- C：智能 fallback（取 opportunity 第一完整句） — 只能改善 fallback，不能根治
+- D：JSON 顶层加共用 `main_title` 字段 — 与受众线解耦，所有条目都有合规标题
+
+### 决定
+方案 D。在 SYSTEM_PROMPT 步骤 6 新增 `main_title` 字段（≤30 字、一句完整的话不能断尾、不论 target_audience 都必填）。`consumer_line.titles` 保留作为小红书 / 公众号短图文标题（≤20 字 × 3 个），两者互补。
+
+代码 `_pick_main_title()` 按 4 级 fallback 选标题，全部避免在句子中段切：
+1. LLM 顶层 `main_title`（新 schema 强制必填）
+2. `consumer_line.titles[0]`
+3. `builder.opportunity` 第一完整句（按中英文句号 / 换行切，最多 40 字，超长用省略号收尾）
+4. 原文标题 → "（无标题）"
+
+### 后果
+- 所有 target_audience 类型的条目都有合规标题
+- Notion 列表视图标题不再出现中段断尾
+- `_first_complete_sentence()` 工具可在未来其他 fallback 场景复用
+- LLM 偶发不守 ≤30 字硬约束（实测有 34-38 字的偏差），但因为是完整句子，列表视图依然可读
