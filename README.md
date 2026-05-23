@@ -13,6 +13,8 @@ ainewsbot/
 ├── requirements.txt             # Python 依赖
 ├── REQUIREMENTS.md              # 数据库字段 + 流水线规格
 ├── CONTENT_GUIDE.md             # 内容方法论（克制原则 + 双线视角 + 视频脚本结构）
+├── docs/
+│   └── decisions.md             # 设计决策记录（ADR）— 为什么这么设计
 ├── config/
 │   ├── sources.json             # Twitter List 账号名片
 │   └── sources_config.json      # 多源参数 + 受控词表文档
@@ -146,6 +148,11 @@ ENABLED_SOURCES=hackernews,github python main.py
 - **从业者视角**：解读重点是"这件事对从业者意味着什么"
 - **反差角度**：每条必须显式表达陌生化 / 反直觉视角
 - **双线适配**：同一条信息分别面向「入门读者」和「独立开发者」生成两份解读
+
+## 设计决策
+
+关键架构 / 配置 / 流程的"为什么这么选"记录在 [`docs/decisions.md`](docs/decisions.md)。
+做新的设计改动时按文档顶部的模板追加一条 ADR，便于未来回溯。
 
 ## 故障排查
 
