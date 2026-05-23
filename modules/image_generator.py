@@ -12,7 +12,8 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-# MiniMax 图像生成 API（与文档保持一致，若 endpoint 变更请调整）
+# MiniMax 图像生成 API
+# 官方文档：https://platform.minimaxi.com/docs/api-reference/image-generation-intro
 MINIMAX_IMAGE_BASE = "https://api.minimax.chat/v1"
 IMAGE_MODEL = "image-01"
 

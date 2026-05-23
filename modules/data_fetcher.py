@@ -66,23 +66,22 @@ def fetch_all() -> list[dict]:
 
 
 def fetch_tweets(list_id: str | None = None, count: int = 20) -> list[dict]:
-    """向后兼容旧入口。仅返回 Twitter 数据源的归一化条目。
+    """Twitter-only 便捷入口；返回扁平字段（tweet_id / text / author_* / metrics 等）。
 
-    保留旧脚本/外部调用方对 ``fetch_tweets`` 的依赖；新代码请用 ``fetch_all()``。
+    多数情况下应使用 :func:`fetch_all`；本函数面向只关心 Twitter 的脚本。
     """
     if list_id is not None:
         os.environ["TWITTER_LIST_ID"] = list_id
     items = twitter.fetch(limit=count)
-    items = _to_legacy_tweet_shape(items)
-    return items
+    return _to_flat_tweet_shape(items)
 
 
-def _to_legacy_tweet_shape(items: list[dict]) -> list[dict]:
-    """将 NormalizedItem 还原成旧版字段，保持 ai_processor 旧接口兼容。"""
-    legacy: list[dict] = []
+def _to_flat_tweet_shape(items: list[dict]) -> list[dict]:
+    """把 NormalizedItem 摊平为 Twitter-only 的扁平字段。"""
+    flat: list[dict] = []
     for it in items:
         metrics = it.get("metrics", {}) or {}
-        legacy.append({
+        flat.append({
             "tweet_id": it.get("item_id", ""),
             "text": it.get("text", ""),
             "author_name": it.get("author_name", ""),
@@ -95,4 +94,4 @@ def _to_legacy_tweet_shape(items: list[dict]) -> list[dict]:
             "quoted_text": it.get("quoted_text", ""),
             "quoted_author": it.get("quoted_author", ""),
         })
-    return legacy
+    return flat

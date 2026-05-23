@@ -59,18 +59,17 @@
       "note": "公共 JSON，注意 User-Agent。聚焦独立开发者 + 用户痛点 sub。"
     }
   },
-  "audience_lines": {
-    "consumer": {
-      "name": "小白副业党",
-      "platforms": ["小红书", "公众号"],
-      "tone": "情绪化、生活比喻、降维打击",
-      "structure": ["痛点引入", "热度背书", "原文精译", "大白话解法", "搞钱SOP", "互动钩子"]
-    },
-    "builder": {
-      "name": "独立开发者",
-      "platforms": ["公众号", "Twitter/X", "Telegram 频道"],
-      "tone": "冷静、可证伪、可执行",
-      "structure": ["商业机会", "用户痛点", "复刻路径", "差异化", "商业模式", "下一步动作"]
-    }
+  "controlled_vocabularies": {
+    "_doc": "受控词表与 modules/ai_processor.py 中的常量同步。修改这里仅供文档查阅，运行时以代码为准。",
+    "tech_directions": [
+      "Agent", "推理", "RAG", "多模态", "代码智能",
+      "视觉生成", "视频生成", "训练优化", "评测基准",
+      "行业动态", "工具与生态", "用户痛点"
+    ],
+    "selection_signals": [
+      "原文权威", "数据点强", "反差视角",
+      "复刻潜力", "商业潜力", "社区热度"
+    ],
+    "target_audiences": ["小白副业党", "独立开发者", "两者皆可"]
   }
 }
