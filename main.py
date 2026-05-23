@@ -3,7 +3,7 @@ AI News Bot — 主程序入口（多源 + 双线版本）
 
 流程：
 1. data_fetcher.fetch_all()    多源聚合（Twitter + Hacker News + Product Hunt + GitHub Trending + Reddit）
-2. ai_processor.process_content() MiniMax M2.5 筛选 + 双线改写（小白线 + 独立开发者线）
+2. ai_processor.process_content() MiniMax M2.7 筛选 + 双线改写（小白线 + 独立开发者线）
 3. notion_writer.save_to_notion()  写入 Notion 数据库
 """
 

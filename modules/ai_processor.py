@@ -4,7 +4,7 @@ AI 处理模块（多源 + 双线版本）
 输入：来自 ``modules.data_fetcher.fetch_all()`` 的 NormalizedItem 列表。
 （向后兼容：旧版传入的 tweets[] 也能正常识别为 source=twitter 的条目。）
 
-输出：经 MiniMax M2.5 筛选后的 N 条结构化结果，每条同时包含：
+输出：经 MiniMax M2.7 筛选后的 N 条结构化结果，每条同时包含：
 - 共用字段：target_audience / recommendation_reason / anti_conventional_angle / tags
 - 小白副业党线 (consumer_line)：3 备选标题 + 痛点 + 精译 + 解法 + SOP + 钩子 + 配图
 - 独立开发者线 (builder_line)：机会 + 痛点 + 复刻路径 + 差异化 + 商业模式 + 下一步
@@ -40,7 +40,7 @@ MINIMAX_DEFAULT_BASE_URL_BY_PREFIX = {
     "sk-api-": "https://api.minimax.chat/v1",
 }
 MINIMAX_FALLBACK_BASE_URL = "https://api.minimaxi.com/v1"
-MINIMAX_MODEL = os.getenv("MINIMAX_MODEL", "MiniMax-M2.5")
+MINIMAX_MODEL = os.getenv("MINIMAX_MODEL", "MiniMax-M2.7")
 
 
 SYSTEM_PROMPT = """\
@@ -151,7 +151,7 @@ def process_content(items: list[dict]) -> list[dict]:
 
     user_prompt += _build_task_instruction(pick_limit)
 
-    logger.info("调用 MiniMax M2.5：候选 %d 条 → 期望挑出 %d 条", len(items), pick_limit)
+    logger.info("调用 MiniMax %s：候选 %d 条 → 期望挑出 %d 条", MINIMAX_MODEL, len(items), pick_limit)
     response = client.chat.completions.create(
         model=MINIMAX_MODEL,
         messages=[

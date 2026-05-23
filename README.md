@@ -1,6 +1,6 @@
 # AI News Bot · 多源 + 双线版本
 
-> 多源情报聚合（Twitter + Hacker News + Product Hunt + GitHub Trending + Reddit）→ MiniMax M2.5 筛选 + **双线改写**（小白副业党线 + 独立开发者线）→ Notion 数据库
+> 多源情报聚合（Twitter + Hacker News + Product Hunt + GitHub Trending + Reddit）→ MiniMax M2.7 筛选 + **双线改写**（小白副业党线 + 独立开发者线）→ Notion 数据库
 
 参考 [刘小排 BuilderPulse 公开方案](https://github.com/BuilderPulse/BuilderPulse) 的多源交叉验证思路，
 结合「反差 / 陌生化」内容创作方法论，把单源 Twitter 流水线升级为：
@@ -29,7 +29,7 @@ ainewsbot/
 │   └── sources_config.json      # 多源配置文档（默认值参考）
 └── modules/
     ├── data_fetcher.py          # 多源聚合编排器
-    ├── ai_processor.py          # AI 筛选 + 双线改写（MiniMax M2.5）
+    ├── ai_processor.py          # AI 筛选 + 双线改写（MiniMax M2.7，可通过 MINIMAX_MODEL 覆盖）
     ├── notion_writer.py         # 写入 Notion 数据库
     ├── image_generator.py       # 可选：MiniMax 文生图配图
     └── sources/                 # 各数据源实现（统一 NormalizedItem 格式）
@@ -49,7 +49,7 @@ ainewsbot/
 ├─ Product Hunt ───────┼──→ fetch_all() ──→ NormalizedItem[]
 ├─ GitHub Trending ────┤        ↓
 └─ Reddit (多 sub) ────┘        ↓
-                          MiniMax M2.5 筛选 + 双线改写
+                          MiniMax M2.7 筛选 + 双线改写
                                 ↓
                   ┌───────────────┴───────────────┐
                   │  consumer_line (小白副业党)    │
@@ -186,5 +186,5 @@ ENABLED_SOURCES=hackernews,github python main.py
 | Product Hunt GraphQL | 每日热门产品 | 需 OAuth Token |
 | GitHub Search API | 模拟 Trending | 免 Key（带 Token 提升速率） |
 | Reddit 公共 JSON | 多 subreddit | 免 Key（注意 UA + IP 限流） |
-| MiniMax M2.5 | LLM 筛选 + 双线改写 | OpenAI 兼容 |
+| MiniMax M2.7 | LLM 筛选 + 双线改写 | OpenAI 兼容（默认；可用 `MINIMAX_MODEL` 切回 M2.5） |
 | Notion API | 结构化沉淀 | 需 Integration + 共享数据库 |
