@@ -119,7 +119,8 @@
 | `PRODUCTHUNT_TOKEN` | PH 用 | Product Hunt OAuth Token |
 | `GITHUB_TOKEN` | 可选 | GitHub Personal Token，提升 Search API 速率 |
 | `ENABLED_SOURCES` | 可选 | 逗号分隔的源名称，默认全开 |
-| `AI_PICK_LIMIT` | 可选 | 最终保留条数，默认 5 |
+| `AI_PICK_LIMIT` | 可选 | 深度解读 / legacy 模式保留条数，默认 5 |
+| `BRIEF_MIN_SCORE` | 可选 | 素材简报最低入库分数，默认 0（全量入库） |
 | `MINIMAX_MODEL` | 可选 | 覆盖默认模型 `MiniMax-M2.7` |
 | `MINIMAX_BASE_URL` | 可选 | 强制覆盖端点 |
 | `HN_KEYWORDS` / `HN_FETCH_LIMIT` | 可选 | HN 关键词过滤 / 抓取上限 |

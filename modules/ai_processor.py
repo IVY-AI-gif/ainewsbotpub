@@ -1,17 +1,20 @@
 """
 AI 处理模块
 
-输入：来自 ``modules.data_fetcher.fetch_all()`` 的 NormalizedItem 列表。
-输出：经 MiniMax 筛选打分后的 N 条结构化结果。每条包含：
-- 评分元信息：selection_score / selection_signals / tech_directions
-- 共用字段：target_audience / recommendation_reason / anti_conventional_angle / tags
-- 入门读者线 (consumer_line)：3 标题 + 背景 + 核心要点 + 实操建议 + 讨论引子 + 配图
-- 独立开发者线 (builder_line)：机会 + 痛点 + 复刻路径 + 差异化 + 商业模式 + 下一步
-- 视频脚本（可选，6 段）
+两步处理流水线：
+
+Step 1 — 素材简报 ``brief_content()``
+    对全部候选条目做轻量研判（评分 + 一句话摘要 + 角度提示 + 关联检测）。
+    输出写入 Notion「素材库」，供用户每日浏览、选题、标注自己的角度。
+
+Step 2 — 深度解读 ``deep_process()``
+    对用户选中的条目做完整双线解读（consumer_line + builder_line + 视频脚本）。
+    如果用户标注了「我的角度」，LLM 会围绕用户角度展开。
 
 环境变量：
 - MINIMAX_API_KEY       必填
-- AI_PICK_LIMIT         可选，最终保留的条目数（默认 5）
+- AI_PICK_LIMIT         可选，深度解读条数（默认 5）
+- BRIEF_MIN_SCORE       可选，素材简报最低分（默认 0 = 全量入库）
 - MINIMAX_MODEL         可选，覆盖默认模型（默认 MiniMax-M2.7）
 - MINIMAX_BASE_URL      可选，强制覆盖端点
 """
@@ -61,6 +64,443 @@ TARGET_AUDIENCES = ["小白副业党", "独立开发者", "两者皆可"]
 
 VIDEO_FORMATS = ["工具教程", "行业观察", "实战案例", "其他"]
 
+
+# ═══════════════════════════════════════════════════════════════
+# Step 1: 素材简报
+# ═══════════════════════════════════════════════════════════════
+
+BRIEF_SYSTEM_PROMPT = f"""\
+你是一位 AI 行业情报分析师。每天收到 30-50 条来自 Twitter / Hacker News / Product Hunt / GitHub Trending / Reddit 的候选条目，需要为**每一条**做快速研判。
+
+## 核心原则
+
+1. **保持克制**：不使用"颠覆 / 革命 / 突破 / 震惊 / 必看 / 月入过万"等夸张词。
+2. **不编造数字**：原文未给出的数字一律不写。
+3. **不确定显式标注**：推测用 "（推测）" 或 "（待验证）"。
+4. **可验证**：引用的信息必须能从原文链接追溯。
+5. **从业者视角**：重点是"这件事对从业者意味着什么"。
+6. **平台中立**：来源平台 / 作者名气不直接加分。
+
+## 输出要求（每条都要输出，不要筛掉任何条目）
+
+1. `selection_score`：0-100 综合评分。
+2. `selection_signals`：1-3 个入选信号，必须从受控词表选：{', '.join(SELECTION_SIGNALS)}
+3. `tech_directions`：1-3 个技术方向，必须从受控词表选：{' / '.join(TECH_DIRECTIONS)}
+4. `target_audience`：三选一 — 小白副业党 / 独立开发者 / 两者皆可
+5. `main_title`：≤ 30 字完整标题（不能断尾）
+6. `one_line_summary`：≤ 60 字事实摘要（只写"发生了什么"，不做解读）
+7. `recommendation_reason`：一句话（≤ 40 字），"谁应该看 + 为什么"
+8. `angle_hints`：2-3 个可能的解读角度（每个 ≤ 30 字，提示性质）。切入点参考：真正的赢家/输家、一年后的衍生影响、被忽略的代价、反例。
+9. `related_items`：与哪些其他条目讨论同一事件或话题，填条目编号列表（无关联填空数组）
+10. `tags`：3-6 个自由标签
+
+## 不需要输出
+consumer_line / builder_line / video_script / anti_conventional_angle 的完整版 → 这些在后续「深度解读」步骤生成。
+"""
+
+
+def brief_content(items: list[dict]) -> list[dict]:
+    """Step 1：对全部候选做轻量研判。返回带评分和摘要的完整列表。"""
+    api_key = os.getenv("MINIMAX_API_KEY")
+    if not api_key:
+        raise ValueError("缺少 MINIMAX_API_KEY 环境变量")
+
+    base_url = _resolve_minimax_base_url(api_key)
+    items = _normalize_inputs(items)
+    if not items:
+        logger.warning("没有可处理的输入条目")
+        return []
+
+    logger.info("使用 MiniMax base_url=%s, model=%s", base_url, MINIMAX_MODEL)
+    client = OpenAI(api_key=api_key, base_url=base_url)
+
+    items_block = _format_items_for_prompt(items)
+    sources_context = _load_sources_context()
+
+    user_prompt = (
+        f"以下是今天（{date.today().isoformat()}）从多源信息流中聚合得到的 {len(items)} 条候选条目：\n\n"
+        f"{items_block}\n\n"
+    )
+    if sources_context:
+        user_prompt += f"## Twitter 作者名片\n{sources_context}\n\n"
+
+    user_prompt += _build_brief_instruction()
+
+    logger.info("调用 MiniMax %s（素材简报）：%d 条候选", MINIMAX_MODEL, len(items))
+    response = client.chat.completions.create(
+        model=MINIMAX_MODEL,
+        messages=[
+            {"role": "system", "content": BRIEF_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.5,
+        max_tokens=16384,
+    )
+
+    raw_output = response.choices[0].message.content.strip()
+    logger.debug("MiniMax 素材简报原始输出:\n%s", raw_output)
+
+    parsed = _parse_ai_response(raw_output)
+    min_score = int(os.getenv("BRIEF_MIN_SCORE", "0"))
+    results = _merge_briefs_with_originals(parsed, items, min_score)
+    logger.info("素材简报完成：%d 条（最低分过滤 %d）", len(results), min_score)
+    return results
+
+
+def _build_brief_instruction() -> str:
+    audiences = " | ".join(TARGET_AUDIENCES)
+    return (
+        f"请为上述**每一条**候选输出研判结果。不要筛掉低分条目。\n"
+        f"⚠️ `target_audience` 严格用「{audiences}」三选一。\n"
+        f"⚠️ `main_title` 必填（≤ 30 字完整句，不能断尾）。\n"
+        f"⚠️ `one_line_summary` 只写事实（「发生了什么」），不做价值判断。\n"
+        f"⚠️ `angle_hints` 给出 2-3 个提示性角度，不是完整解读。\n"
+        f"⚠️ `related_items` 检查哪些条目在讨论同一事件，填编号列表。\n"
+        f"⚠️ `tech_directions` / `selection_signals` 必须从受控词表选。\n\n"
+        f"请严格按以下 JSON 数组格式返回，不要附加 markdown 或额外文字。\n"
+        f"重要：JSON 字符串值内部不要使用 ASCII 双引号(\")，请用「」或''代替；换行用 \\n 转义。\n"
+        "[\n"
+        "  {\n"
+        '    "original_item_index": <条目编号>,\n'
+        '    "selection_score": <0-100>,\n'
+        '    "selection_signals": ["..."],\n'
+        '    "tech_directions": ["..."],\n'
+        f'    "target_audience": "{audiences}",\n'
+        '    "main_title": "≤30字完整标题",\n'
+        '    "one_line_summary": "≤60字事实摘要",\n'
+        '    "recommendation_reason": "≤40字推荐理由",\n'
+        '    "angle_hints": ["角度1", "角度2", "角度3"],\n'
+        '    "related_items": [<其他条目编号>],\n'
+        '    "tags": ["...", "..."]\n'
+        "  }\n"
+        "]"
+    )
+
+
+def _merge_briefs_with_originals(
+    parsed: list[dict], items: list[dict], min_score: int = 0
+) -> list[dict]:
+    """合并 AI 简报输出与原始条目，组装成 save_briefs_to_notion 可消费的结构。"""
+    results: list[dict] = []
+    for brief in parsed:
+        idx_raw = brief.get("original_item_index") or 0
+        try:
+            idx = int(idx_raw) - 1
+        except (TypeError, ValueError):
+            idx = -1
+        original = items[idx] if 0 <= idx < len(items) else {}
+
+        score = _coerce_int(brief.get("selection_score"))
+        if score is not None and score < min_score:
+            continue
+
+        target_audience = (brief.get("target_audience") or "").strip()
+        if target_audience not in TARGET_AUDIENCES:
+            target_audience = "两者皆可"
+
+        main_title = _pick_main_title(
+            ai_main_title=brief.get("main_title"),
+            consumer_titles=[],
+            builder={},
+            original_title=original.get("title", ""),
+        )
+
+        tech_directions = _filter_controlled(brief.get("tech_directions"), TECH_DIRECTIONS)
+        selection_signals = _filter_controlled(brief.get("selection_signals"), SELECTION_SIGNALS)
+
+        angle_hints = brief.get("angle_hints") or []
+        if isinstance(angle_hints, list):
+            angle_hints_str = "\n".join(f"• {h}" for h in angle_hints if isinstance(h, str))
+        else:
+            angle_hints_str = str(angle_hints)
+
+        related_items = brief.get("related_items") or []
+        related_str = ""
+        if isinstance(related_items, list) and related_items:
+            related_titles = []
+            for ri in related_items:
+                try:
+                    ri_idx = int(ri) - 1
+                    if 0 <= ri_idx < len(items) and ri_idx != idx:
+                        rt = items[ri_idx].get("title", f"条目{ri}")
+                        rs = items[ri_idx].get("source_label", "")
+                        related_titles.append(f"[{rs}] {_truncate(rt, 40)}")
+                except (TypeError, ValueError):
+                    continue
+            if related_titles:
+                related_str = "\n".join(related_titles)
+
+        metrics = original.get("metrics", {}) or {}
+        results.append({
+            "title": main_title,
+            "one_line_summary": (brief.get("one_line_summary") or "").strip(),
+            "angle_hints": angle_hints_str,
+            "recommendation_reason": (brief.get("recommendation_reason") or "").strip(),
+            "target_audience": target_audience,
+            "selection_score": score,
+            "selection_signals": selection_signals,
+            "tech_directions": tech_directions,
+            "tags": brief.get("tags", []),
+            "related_items_text": related_str,
+            "source": original.get("source", ""),
+            "source_label": original.get("source_label", ""),
+            "original_text": original.get("text", ""),
+            "original_url": original.get("url", ""),
+            "original_author": _format_author(original),
+            "metrics": metrics,
+            "quoted_text": original.get("quoted_text", ""),
+            "quoted_author": original.get("quoted_author", ""),
+        })
+    return results
+
+
+# ═══════════════════════════════════════════════════════════════
+# Step 2: 深度解读
+# ═══════════════════════════════════════════════════════════════
+
+DEEP_SYSTEM_PROMPT = f"""\
+你是一位面向中文 AI 从业者的内容编辑。用户从今日素材简报中选出了若干条目，现在需要做深度解读。
+
+## 核心原则（务必遵守）
+
+1. **保持克制**：不使用"颠覆 / 革命 / 突破 / 震惊 / 必看 / 月入过万 / 财富密码 / 领先同行 X 个月"等夸张词。
+2. **不编造数字**：不写原文未给出的具体数字。原文没有数据时，热度用定性表述。
+3. **不确定显式标注**：推测性判断必须以 "（推测）" 或 "（待验证）" 标注。
+4. **可验证**：引用的工具 / 数据 / 项目必须能从原文链接追溯。
+5. **从业者视角**：解读的重点是"这件事对从业者意味着什么"，而不是简单复述原文。
+6. **平台中立**：来源平台 / 作者名气不直接加分。
+
+## 用户角度优先
+
+如果用户标注了「我的角度」，围绕用户角度展开解读。用户的角度代表他/她作为自媒体创作者的独立思考，是内容差异化的核心。如果用户没有标注角度，按你的专业判断选择最有价值的切入点。
+
+## 处理步骤
+
+### 步骤 1：反差角度
+`anti_conventional_angle`：1-2 句指出大众 / 媒体不会立刻提到的视角。如果用户标注了角度，围绕用户角度深化。
+
+### 步骤 2：完整推荐理由
+`recommendation_reason`：30-60 字，"谁应该看 + 看完能得到什么"。
+
+### 步骤 3：双线内容
+
+#### 入门读者线（consumer_line，当 target_audience ∈ {{小白副业党, 两者皆可}} 时必填）
+
+- `titles`：3 个备选标题，每个 ≤ 20 字，至少 1 个体现反差角度。
+- `context`：50-150 字背景。
+- `core_takeaway`：一句话核心要点。
+- `practical_application`：≤ 300 字实操建议。
+- `discussion_prompt`：一句开放式问题。
+- `image_prompts`：3-4 个配图 prompt，图 1 标注「封面图：」。
+
+#### 独立开发者线（builder_line，当 target_audience ∈ {{独立开发者, 两者皆可}} 时必填）
+
+- `opportunity`：商业机会洞察。
+- `user_pain`：用户痛点（谁 + 什么问题 + 量级 + 替代方案缺陷）。
+- `replication_path`：复刻路径（技术栈 + MVP + 风险）。
+- `differentiation`：差异化建议。
+- `business_model`：商业模式。
+- `next_action`：今晚能动手的 1 条验证动作。
+
+### 步骤 4：视频判断
+- `video_suitable`：是 / 否
+- `video_format`：{' / '.join(VIDEO_FORMATS)}
+- `video_hook`：20 字内开场文案
+- `video_script`：6 段式（video_suitable=是 时必填）
+
+### 步骤 5：标签更新
+`tags`：在已有标签基础上补充到 3-6 个。
+"""
+
+
+def deep_process(selected_items: list[dict]) -> list[dict]:
+    """Step 2：对用户选中的条目做完整深度解读。
+
+    Args:
+        selected_items: 从 Notion 读取的选中条目列表，每条包含：
+            - page_id: Notion 页面 ID
+            - title, original_text, original_url, original_author
+            - one_line_summary, angle_hints, recommendation_reason
+            - selection_score, selection_signals, tech_directions
+            - target_audience
+            - user_angle: 用户标注的角度（可能为空）
+            - related_items_text: 关联条目摘要
+
+    Returns:
+        深度解读结果列表，每条包含 page_id + 双线解读内容。
+    """
+    api_key = os.getenv("MINIMAX_API_KEY")
+    if not api_key:
+        raise ValueError("缺少 MINIMAX_API_KEY 环境变量")
+
+    if not selected_items:
+        logger.info("没有待深度解读的条目")
+        return []
+
+    base_url = _resolve_minimax_base_url(api_key)
+    client = OpenAI(api_key=api_key, base_url=base_url)
+
+    items_block = _format_selected_for_prompt(selected_items)
+
+    user_prompt = (
+        f"以下是用户从今日素材中选出的 {len(selected_items)} 条待深度解读的条目：\n\n"
+        f"{items_block}\n\n"
+    )
+    user_prompt += _build_deep_instruction(len(selected_items))
+
+    logger.info("调用 MiniMax %s（深度解读）：%d 条", MINIMAX_MODEL, len(selected_items))
+    response = client.chat.completions.create(
+        model=MINIMAX_MODEL,
+        messages=[
+            {"role": "system", "content": DEEP_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.6,
+        max_tokens=16384,
+    )
+
+    raw_output = response.choices[0].message.content.strip()
+    logger.debug("MiniMax 深度解读原始输出:\n%s", raw_output)
+
+    parsed = _parse_ai_response(raw_output)
+    results = _merge_deep_with_selected(parsed, selected_items)
+    logger.info("深度解读完成：%d 条", len(results))
+    return results
+
+
+def _format_selected_for_prompt(selected_items: list[dict]) -> str:
+    """把选中条目格式化成 prompt 段，附带用户批注和关联上下文。"""
+    blocks: list[str] = []
+    for i, item in enumerate(selected_items, 1):
+        lines = [
+            f"【条目 {i}】",
+            f"标题：{item.get('title', '')}",
+            f"一句话摘要：{item.get('one_line_summary', '')}",
+        ]
+        original_text = (item.get("original_text") or "").strip()
+        if original_text:
+            lines.append(f"原文：{_truncate(original_text, 1200)}")
+        if item.get("original_url"):
+            lines.append(f"链接：{item['original_url']}")
+        if item.get("original_author"):
+            lines.append(f"作者：{item['original_author']}")
+
+        ta = item.get("target_audience", "")
+        if ta:
+            lines.append(f"适合人群：{ta}")
+
+        score = item.get("selection_score")
+        if score is not None:
+            lines.append(f"评分：{score}")
+
+        signals = item.get("selection_signals")
+        if signals:
+            sig_str = ", ".join(signals) if isinstance(signals, list) else str(signals)
+            lines.append(f"入选信号：{sig_str}")
+
+        angle_hints = item.get("angle_hints", "")
+        if angle_hints:
+            lines.append(f"角度提示：\n{angle_hints}")
+
+        user_angle = (item.get("user_angle") or "").strip()
+        if user_angle:
+            lines.append(f"⭐ 用户角度：「{user_angle}」")
+
+        related = item.get("related_items_text", "")
+        if related:
+            lines.append(f"关联讨论：\n{related}")
+
+        blocks.append("\n".join(lines))
+    return "\n\n---\n\n".join(blocks)
+
+
+def _build_deep_instruction(count: int) -> str:
+    audiences = " | ".join(TARGET_AUDIENCES)
+    return (
+        f"请为以上 {count} 条做深度解读。\n"
+        f"⚠️ 如果用户标注了「用户角度」，围绕用户角度展开，这是内容差异化的核心。\n"
+        f"⚠️ `target_audience` 严格用「{audiences}」三选一。\n"
+        f"⚠️ 不需要生成的线请填 null，不要省略字段。\n"
+        f"⚠️ `video_suitable=是` 时 `video_script` 必须完整 6 段。\n\n"
+        f"请严格按以下 JSON 数组格式返回：\n"
+        f"重要：JSON 字符串值内部不要使用 ASCII 双引号(\")，请用「」或''代替；换行用 \\n 转义。\n"
+        "[\n"
+        "  {\n"
+        '    "index": 1,\n'
+        '    "anti_conventional_angle": "...",\n'
+        '    "recommendation_reason": "30-60字完整推荐理由",\n'
+        '    "consumer_line": {\n'
+        '      "titles": ["≤20字标题1", "≤20字标题2", "≤20字标题3"],\n'
+        '      "context": "...",\n'
+        '      "core_takeaway": "...",\n'
+        '      "practical_application": "...",\n'
+        '      "discussion_prompt": "...",\n'
+        '      "image_prompts": ["封面图：...", "...", "..."]\n'
+        "    },\n"
+        '    "builder_line": {\n'
+        '      "opportunity": "...",\n'
+        '      "user_pain": "...",\n'
+        '      "replication_path": "...",\n'
+        '      "differentiation": "...",\n'
+        '      "business_model": "...",\n'
+        '      "next_action": "..."\n'
+        "    },\n"
+        '    "video_suitable": "是 | 否",\n'
+        '    "video_format": "工具教程 | 行业观察 | 实战案例 | 其他",\n'
+        '    "video_hook": "...",\n'
+        '    "video_script": "①...②...③...④...⑤...⑥...",\n'
+        '    "tags": ["...", "..."]\n'
+        "  }\n"
+        "]"
+    )
+
+
+def _merge_deep_with_selected(parsed: list[dict], selected: list[dict]) -> list[dict]:
+    """合并深度解读输出与选中条目，保留 page_id 以便回写 Notion。"""
+    results: list[dict] = []
+    for i, deep in enumerate(parsed):
+        idx = i
+        if idx >= len(selected):
+            break
+        sel = selected[idx]
+
+        consumer = deep.get("consumer_line") or {}
+        builder = deep.get("builder_line") or {}
+
+        titles = (consumer.get("titles") if isinstance(consumer, dict) else []) or []
+        alt_titles = " / ".join(titles[1:]) if len(titles) > 1 else ""
+
+        body_consumer = _build_consumer_body(consumer, alt_titles) if isinstance(consumer, dict) and consumer else ""
+        body_builder = _build_builder_body(builder) if isinstance(builder, dict) and builder else ""
+
+        image_prompts_raw = consumer.get("image_prompts") if isinstance(consumer, dict) else None
+        if isinstance(image_prompts_raw, list):
+            image_prompt = "\n\n".join(f"【图{j+1}】{p}" for j, p in enumerate(image_prompts_raw) if p)
+        else:
+            image_prompt = image_prompts_raw or ""
+
+        results.append({
+            "page_id": sel.get("page_id"),
+            "title": sel.get("title", ""),
+            "anti_conventional_angle": deep.get("anti_conventional_angle", ""),
+            "recommendation_reason": deep.get("recommendation_reason", sel.get("recommendation_reason", "")),
+            "body_consumer": body_consumer,
+            "body_builder": body_builder,
+            "body": _compose_combined_body(body_consumer, body_builder),
+            "image_prompt": image_prompt,
+            "video_suitable": deep.get("video_suitable", ""),
+            "video_format": deep.get("video_format", ""),
+            "video_hook": deep.get("video_hook", ""),
+            "video_script": deep.get("video_script", ""),
+            "tags": deep.get("tags", sel.get("tags", [])),
+            "target_audience": sel.get("target_audience", ""),
+        })
+    return results
+
+
+# ═══════════════════════════════════════════════════════════════
+# 兼容旧流程：一步到位（保留备用）
+# ═══════════════════════════════════════════════════════════════
 
 SYSTEM_PROMPT = f"""\
 你是一位面向中文 AI 从业者的内容编辑。每天会拿到 30-50 条来自 Twitter / Hacker News / Product Hunt / GitHub Trending / Reddit 的混合候选条目，需要从中筛出最有价值的 N 条，并为每条生成入门读者与独立开发者两条解读，以及可选的视频脚本。
@@ -148,18 +588,7 @@ SYSTEM_PROMPT = f"""\
 
 
 def process_content(items: list[dict]) -> list[dict]:
-    """
-    1. 让 MiniMax 从多源条目中筛选出 N 条最高价值
-    2. 为每条输出评分元信息 + 双线解读 + 视频脚本（可选）
-
-    Args:
-        items: NormalizedItem 列表（来自 data_fetcher.fetch_all()）。
-               若传入未带 source/item_id 的 dict，会按 Twitter 形态归一。
-
-    Returns:
-        N 条结构化结果，含 selection_score / tech_directions /
-        consumer_line / builder_line / video_* 等。
-    """
+    """兼容旧流程：一步到位完成评分 + 双线解读。"""
     api_key = os.getenv("MINIMAX_API_KEY")
     if not api_key:
         raise ValueError("缺少 MINIMAX_API_KEY 环境变量")
@@ -210,12 +639,7 @@ def process_content(items: list[dict]) -> list[dict]:
 # ─────────────────────────── 私有辅助 ───────────────────────────
 
 def _resolve_minimax_base_url(api_key: str) -> str:
-    """根据 API Key 前缀推断 base URL；MINIMAX_BASE_URL 环境变量可强制覆盖。
-
-    - sk-cp-... (Token Plan)   → api.minimaxi.com/v1
-    - sk-api-... (按量计费)    → api.minimax.chat/v1
-    - 其他前缀 / 无法识别       → 默认 api.minimaxi.com/v1
-    """
+    """根据 API Key 前缀推断 base URL；MINIMAX_BASE_URL 环境变量可强制覆盖。"""
     explicit = os.getenv("MINIMAX_BASE_URL", "").strip()
     if explicit:
         return explicit.rstrip("/")
@@ -306,7 +730,7 @@ def _normalize_inputs(items: list[dict]) -> list[dict]:
 
 
 def _format_items_for_prompt(items: list[dict]) -> str:
-    """把多源条目格式化成可读 prompt 段。每条编号、来源、作者、互动指标都标清楚。"""
+    """把多源条目格式化成可读 prompt 段。"""
     lines: list[str] = []
     for i, it in enumerate(items, 1):
         source_label = it.get("source_label", it.get("source", ""))
@@ -381,7 +805,7 @@ def _format_extra_hints(source: str, extra: dict) -> str:
 
 
 def _load_sources_context() -> str:
-    """从 config/sources.json 读取 Twitter 信源名片，供 LLM 理解作者背景。"""
+    """从 config/sources.json 读取 Twitter 信源名片。"""
     sources_path = Path(__file__).resolve().parent.parent / "config" / "sources.json"
     if not sources_path.exists():
         return ""
@@ -434,7 +858,7 @@ def _parse_ai_response(raw: str) -> list[dict]:
 
 
 def _repair_json(text: str) -> str:
-    """修复 LLM 输出的常见 JSON 格式错误：未转义换行、字符串内双引号等。"""
+    """修复 LLM 输出的常见 JSON 格式错误。"""
     result: list[str] = []
     in_string = False
     i = 0
@@ -483,7 +907,7 @@ def _next_non_whitespace(text: str, pos: int) -> str:
 # ─────────────────────────── 合并归一化 ───────────────────────────
 
 def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
-    """把 AI 输出与原始条目合并，组装成 notion_writer 可消费的结构。"""
+    """把 AI 输出与原始条目合并（兼容旧流程）。"""
     results: list[dict] = []
     for item in parsed:
         idx_raw = item.get("original_item_index") or 0
@@ -501,7 +925,6 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
         builder = item.get("builder_line") or {}
 
         titles = (consumer.get("titles") if isinstance(consumer, dict) else []) or []
-        # main_title 是顶层必填字段；缺失时按优先级 fallback，但不再硬切 opportunity 中段
         main_title = _pick_main_title(
             ai_main_title=item.get("main_title"),
             consumer_titles=titles,
@@ -519,10 +942,8 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
         else:
             image_prompt = image_prompts_raw or ""
 
-        # 受控词表过滤
         tech_directions = _filter_controlled(item.get("tech_directions"), TECH_DIRECTIONS)
         selection_signals = _filter_controlled(item.get("selection_signals"), SELECTION_SIGNALS)
-
         selection_score = _coerce_int(item.get("selection_score"))
 
         metrics = original.get("metrics", {}) or {}
@@ -555,8 +976,9 @@ def _merge_with_originals(parsed: list[dict], items: list[dict]) -> list[dict]:
     return results
 
 
+# ─────────────────────────── 内容拼装 ───────────────────────────
+
 def _build_consumer_body(c: dict, alt_titles: str) -> str:
-    """把入门读者线拼成 Notion rich_text。"""
     parts: list[str] = []
     if alt_titles:
         parts.append(f"备选标题：{alt_titles}")
@@ -570,7 +992,6 @@ def _build_consumer_body(c: dict, alt_titles: str) -> str:
 
 
 def _build_builder_body(b: dict) -> str:
-    """把独立开发者线拼成 Notion rich_text。"""
     parts = [
         f"商业机会：{b.get('opportunity', '')}",
         f"用户痛点：{b.get('user_pain', '')}",
@@ -583,7 +1004,6 @@ def _build_builder_body(b: dict) -> str:
 
 
 def _compose_combined_body(body_consumer: str, body_builder: str) -> str:
-    """合并双线内容到一个 rich_text（用于写入 Notion 通用正文字段）。"""
     chunks: list[str] = []
     if body_consumer:
         chunks.append(body_consumer)
@@ -598,15 +1018,7 @@ def _pick_main_title(
     builder: dict,
     original_title: str,
 ) -> str:
-    """按优先级选 main_title，避免在句子中段硬切。
-
-    优先级：
-    1. LLM 顶层 `main_title` 字段（新 schema 强制必填，应当总是有值）
-    2. consumer_line.titles[0]（小红书短标题，≤20 字）
-    3. builder.opportunity 的第一个完整句子（按句号/换行切，最多 40 字）
-    4. 原始条目标题
-    5. 字面 "（无标题）"
-    """
+    """按优先级选 main_title，避免在句子中段硬切。"""
     if isinstance(ai_main_title, str) and ai_main_title.strip():
         return ai_main_title.strip()
     if consumer_titles and isinstance(consumer_titles[0], str) and consumer_titles[0].strip():
@@ -622,7 +1034,6 @@ def _pick_main_title(
 
 
 def _first_complete_sentence(text: str, max_len: int = 40) -> str:
-    """取第一个完整句子（按中英文句号 / 换行切）。超过 max_len 时用省略号收尾，不在词中段切。"""
     for sep in ("。", "！", "？", "\n", ". ", "; ", "；"):
         idx = text.find(sep)
         if 0 < idx <= max_len:
@@ -641,7 +1052,6 @@ def _format_author(original: dict) -> str:
 
 
 def _filter_controlled(values, allowed: list[str]) -> list[str]:
-    """过滤受控词表：丢弃 allowed 之外的值，保持顺序去重。"""
     if not isinstance(values, list):
         return []
     seen, out = set(), []

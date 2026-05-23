@@ -1,12 +1,15 @@
 """
 Notion 写入模块
 
-把 ai_processor 输出的结构化内容写入 Notion 数据库：
-- 属性字段：标题、推荐理由、反差角度、适合人群、技术方向、入选分数、入选信号、双线摘要、来源、tags、视频元数据
-- 页面正文：双线内容（入门读者线 / 独立开发者线）+ 视频脚本（适合视频时）
+两步流水线对应的三个核心操作：
 
-字段同步：脚本启动时会调用 `databases.update` 自动 ensure 所有需要的属性；
-已存在则跳过、不会覆盖既有数据。
+1. ``save_briefs_to_notion()`` — Step 1 结果写入：每条素材创建一个 Notion 页面（属性 only，不写 body blocks）
+2. ``fetch_selected_items()`` — 读取用户标记为「选中待解读」的条目，供 Step 2 深度处理
+3. ``update_with_deep_content()`` — Step 2 结果回写：更新已有页面的属性 + 追加 body blocks
+
+兼容旧流程的 ``save_to_notion()`` 保留，供 ``--legacy`` 模式使用。
+
+字段同步：脚本启动时调用 ``ensure_auto_properties()`` 自动确保所有需要的属性存在。
 """
 
 from __future__ import annotations
@@ -28,17 +31,28 @@ from modules.ai_processor import (
 
 logger = logging.getLogger(__name__)
 
+# ─────────────────────────── 内容阶段 ───────────────────────────
+
+STAGE_INBOX = "素材"
+STAGE_SELECTED = "选中待解读"
+STAGE_DONE = "解读完成"
+
+CONTENT_STAGES = [STAGE_INBOX, STAGE_SELECTED, STAGE_DONE]
+
 
 def _select_options(values: list[str]) -> list[dict]:
-    """构造 select options 列表。不指定 color，由 Notion 自动分配/保留。
-
-    指定 color 会与数据库中已存在的同名 option 冲突（Notion API 在 databases.update
-    时若 color 不同会返回 400 'Cannot update color of select with name: X.'）。
-    """
+    """构造 select options 列表。不指定 color，由 Notion 自动分配/保留。"""
     return [{"name": name} for name in values]
 
 
 AUTO_PROPERTIES: dict[str, dict] = {
+    # 两步流水线新增字段
+    "一句话摘要": {"rich_text": {}},
+    "角度提示": {"rich_text": {}},
+    "我的角度": {"rich_text": {}},
+    "关联条目": {"rich_text": {}},
+    "内容阶段": {"select": {"options": _select_options(CONTENT_STAGES)}},
+
     # 视频元数据
     "适合视频": {"select": {"options": [{"name": "是"}, {"name": "否"}]}},
     "视频形式": {"select": {"options": _select_options(VIDEO_FORMATS)}},
@@ -78,8 +92,297 @@ def ensure_auto_properties() -> bool:
         return False
 
 
+# ═══════════════════════════════════════════════════════════════
+# Step 1: 素材简报写入
+# ═══════════════════════════════════════════════════════════════
+
+def save_briefs_to_notion(briefs: list[dict]) -> list[dict]:
+    """将素材简报逐条写入 Notion，内容阶段标记为「素材」。"""
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key:
+        raise ValueError("缺少 NOTION_API_KEY 环境变量")
+    if not database_id:
+        raise ValueError("缺少 NOTION_DATABASE_ID 环境变量")
+
+    notion = Client(auth=api_key)
+    ensure_auto_properties()
+    results: list[dict] = []
+
+    for item in briefs:
+        try:
+            page = _create_brief_page(notion, database_id, item)
+            logger.info("📋 素材入库: %s (page_id: %s)", item.get("title", "?"), page["id"])
+            results.append({"success": True, "page_id": page["id"], "title": item.get("title", "")})
+        except Exception as e:
+            logger.error("❌ 素材入库失败: %s — %s", item.get("title", "?"), e)
+            results.append({
+                "success": False, "page_id": None,
+                "title": item.get("title", ""), "error": str(e),
+            })
+
+    success = sum(1 for r in results if r["success"])
+    logger.info("素材简报写入完成: %d/%d 成功", success, len(results))
+    return results
+
+
+def _create_brief_page(notion: Client, database_id: str, item: dict) -> dict:
+    """创建素材简报页面（只写属性，不写 body blocks）。"""
+    title = item.get("title", "") or "（无标题）"
+    source_label = item.get("source_label") or "Twitter/X"
+    target_audience = item.get("target_audience", "") or ""
+    metrics_str = _format_metrics(item.get("metrics", {}) or {})
+
+    props: dict[str, Any] = {
+        "爆款标题": {"title": [{"text": {"content": _truncate(title, 100)}}]},
+        "一句话摘要": {
+            "rich_text": [{"text": {"content": _truncate(item.get("one_line_summary", ""), 2000)}}],
+        },
+        "角度提示": {
+            "rich_text": [{"text": {"content": _truncate(item.get("angle_hints", ""), 2000)}}],
+        },
+        "推荐理由": {
+            "rich_text": [{"text": {"content": _truncate(item.get("recommendation_reason", ""), 2000)}}],
+        },
+        "原文内容": {
+            "rich_text": [{"text": {"content": _truncate(item.get("original_text", ""), 2000)}}],
+        },
+        "原文链接": {"url": item.get("original_url") or None},
+        "原文作者/账号": {
+            "rich_text": [{"text": {"content": _truncate(item.get("original_author", ""), 2000)}}],
+        },
+        "关键词/Tags": {
+            "multi_select": [{"name": _safe_tag(t)} for t in (item.get("tags") or [])[:8] if t],
+        },
+        "数据来源平台": {"select": {"name": source_label}},
+        "互动指标": {
+            "rich_text": [{"text": {"content": _truncate(metrics_str, 2000)}}],
+        },
+        "采集日期": {
+            "date": {
+                "start": datetime.now(timezone(timedelta(hours=8)))
+                .strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+            },
+        },
+        "内容阶段": {"select": {"name": STAGE_INBOX}},
+    }
+
+    if target_audience in TARGET_AUDIENCES:
+        props["适合人群"] = {"select": {"name": target_audience}}
+
+    selection_score = item.get("selection_score")
+    if isinstance(selection_score, (int, float)):
+        props["入选分数"] = {"number": float(selection_score)}
+
+    selection_signals = [s for s in (item.get("selection_signals") or []) if s in SELECTION_SIGNALS]
+    if selection_signals:
+        props["入选信号"] = {"multi_select": [{"name": s} for s in selection_signals]}
+
+    tech_directions = [t for t in (item.get("tech_directions") or []) if t in TECH_DIRECTIONS]
+    if tech_directions:
+        props["技术方向"] = {"multi_select": [{"name": t} for t in tech_directions]}
+
+    related_text = item.get("related_items_text", "")
+    if related_text:
+        props["关联条目"] = {
+            "rich_text": [{"text": {"content": _truncate(related_text, 2000)}}],
+        }
+
+    quoted_text = item.get("quoted_text", "") or ""
+    if quoted_text:
+        props["引用原文"] = {
+            "rich_text": [{"text": {"content": _truncate(quoted_text, 2000)}}],
+        }
+        props["引用作者"] = {
+            "rich_text": [{"text": {"content": item.get("quoted_author", "") or "未知"}}],
+        }
+
+    try:
+        return notion.pages.create(parent={"database_id": database_id}, properties=props)
+    except Exception as e:
+        return _create_page_with_field_fallback(notion, database_id, props, e)
+
+
+# ═══════════════════════════════════════════════════════════════
+# Step 2: 读取选中条目 + 深度解读回写
+# ═══════════════════════════════════════════════════════════════
+
+def fetch_selected_items() -> list[dict]:
+    """从 Notion 读取「内容阶段 = 选中待解读」的条目，供深度解读。"""
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key or not database_id:
+        return []
+
+    notion = Client(auth=api_key)
+
+    try:
+        response = notion.databases.query(
+            database_id=database_id,
+            filter={
+                "property": "内容阶段",
+                "select": {"equals": STAGE_SELECTED},
+            },
+        )
+    except Exception as e:
+        logger.warning("查询选中条目失败: %s", e)
+        return []
+
+    pages = response.get("results", [])
+    if not pages:
+        logger.info("没有标记为「%s」的条目", STAGE_SELECTED)
+        return []
+
+    items: list[dict] = []
+    for page in pages:
+        props = page.get("properties", {})
+        items.append({
+            "page_id": page["id"],
+            "title": _extract_title(props.get("爆款标题", {})),
+            "one_line_summary": _extract_rich_text(props.get("一句话摘要", {})),
+            "angle_hints": _extract_rich_text(props.get("角度提示", {})),
+            "user_angle": _extract_rich_text(props.get("我的角度", {})),
+            "recommendation_reason": _extract_rich_text(props.get("推荐理由", {})),
+            "original_text": _extract_rich_text(props.get("原文内容", {})),
+            "original_url": _extract_url(props.get("原文链接", {})),
+            "original_author": _extract_rich_text(props.get("原文作者/账号", {})),
+            "selection_score": _extract_number(props.get("入选分数", {})),
+            "selection_signals": _extract_multi_select(props.get("入选信号", {})),
+            "tech_directions": _extract_multi_select(props.get("技术方向", {})),
+            "target_audience": _extract_select(props.get("适合人群", {})),
+            "related_items_text": _extract_rich_text(props.get("关联条目", {})),
+            "tags": _extract_multi_select(props.get("关键词/Tags", {})),
+        })
+
+    logger.info("从 Notion 读取 %d 条待深度解读的条目", len(items))
+    return items
+
+
+def update_with_deep_content(results: list[dict]) -> list[dict]:
+    """将深度解读结果回写到已有的 Notion 页面。"""
+    api_key = os.getenv("NOTION_API_KEY")
+    if not api_key:
+        raise ValueError("缺少 NOTION_API_KEY 环境变量")
+
+    notion = Client(auth=api_key)
+    outcomes: list[dict] = []
+
+    for item in results:
+        page_id = item.get("page_id")
+        if not page_id:
+            logger.warning("深度解读结果缺少 page_id，跳过")
+            continue
+
+        try:
+            _update_deep_properties(notion, page_id, item)
+            _append_body_blocks(notion, page_id, item)
+            logger.info("✅ 深度解读回写成功: %s (page_id: %s)", item.get("title", "?"), page_id)
+            outcomes.append({"success": True, "page_id": page_id, "title": item.get("title", "")})
+        except Exception as e:
+            logger.error("❌ 深度解读回写失败: %s — %s", item.get("title", "?"), e)
+            outcomes.append({
+                "success": False, "page_id": page_id,
+                "title": item.get("title", ""), "error": str(e),
+            })
+
+    success = sum(1 for o in outcomes if o["success"])
+    logger.info("深度解读回写完成: %d/%d 成功", success, len(outcomes))
+    return outcomes
+
+
+def _update_deep_properties(notion: Client, page_id: str, item: dict):
+    """更新页面属性：双线解读摘要 + 视频元数据 + 内容阶段。"""
+    body_consumer = item.get("body_consumer", "") or ""
+    body_builder = item.get("body_builder", "") or ""
+
+    props: dict[str, Any] = {
+        "内容阶段": {"select": {"name": STAGE_DONE}},
+        "小白解读&搞钱脑洞": {
+            "rich_text": [{"text": {"content": _truncate(body_consumer, 2000)}}],
+        },
+        "独立开发者解读": {
+            "rich_text": [{"text": {"content": _truncate(body_builder, 2000)}}],
+        },
+    }
+
+    recommendation = item.get("recommendation_reason", "")
+    if recommendation:
+        props["推荐理由"] = {
+            "rich_text": [{"text": {"content": _truncate(recommendation, 2000)}}],
+        }
+
+    angle = item.get("anti_conventional_angle", "")
+    if angle:
+        props["反差角度"] = {
+            "rich_text": [{"text": {"content": _truncate(angle, 2000)}}],
+        }
+
+    image_prompt = item.get("image_prompt", "")
+    if image_prompt:
+        props["配图描述"] = {
+            "rich_text": [{"text": {"content": _truncate(image_prompt, 2000)}}],
+        }
+
+    video_suitable = item.get("video_suitable", "")
+    if video_suitable in ("是", "否"):
+        props["适合视频"] = {"select": {"name": video_suitable}}
+    video_format = item.get("video_format", "")
+    if video_format in VIDEO_FORMATS:
+        props["视频形式"] = {"select": {"name": video_format}}
+    video_hook = item.get("video_hook", "") or ""
+    if video_hook:
+        props["视频开场钩子"] = {
+            "rich_text": [{"text": {"content": _truncate(video_hook, 2000)}}],
+        }
+
+    tags = item.get("tags") or []
+    if tags:
+        props["关键词/Tags"] = {
+            "multi_select": [{"name": _safe_tag(t)} for t in tags[:8] if t],
+        }
+
+    notion.pages.update(page_id=page_id, properties=props)
+
+
+# ═══════════════════════════════════════════════════════════════
+# Notion 属性读取工具
+# ═══════════════════════════════════════════════════════════════
+
+def _extract_title(prop: dict) -> str:
+    title_list = prop.get("title", [])
+    return "".join(t.get("plain_text", "") for t in title_list) if title_list else ""
+
+
+def _extract_rich_text(prop: dict) -> str:
+    rt = prop.get("rich_text", [])
+    return "".join(t.get("plain_text", "") for t in rt) if rt else ""
+
+
+def _extract_url(prop: dict) -> str:
+    return prop.get("url", "") or ""
+
+
+def _extract_number(prop: dict) -> int | None:
+    val = prop.get("number")
+    return int(val) if val is not None else None
+
+
+def _extract_select(prop: dict) -> str:
+    sel = prop.get("select")
+    return sel.get("name", "") if sel else ""
+
+
+def _extract_multi_select(prop: dict) -> list[str]:
+    ms = prop.get("multi_select", [])
+    return [item.get("name", "") for item in ms if item.get("name")]
+
+
+# ═══════════════════════════════════════════════════════════════
+# 兼容旧流程：一步到位写入
+# ═══════════════════════════════════════════════════════════════
+
 def save_to_notion(items: list[dict]) -> list[dict]:
-    """将多条结构化内容逐条写入 Notion 数据库。"""
+    """兼容旧流程：将多条完整结构化内容逐条写入 Notion 数据库。"""
     api_key = os.getenv("NOTION_API_KEY")
     database_id = os.getenv("NOTION_DATABASE_ID")
     if not api_key:
@@ -93,16 +396,14 @@ def save_to_notion(items: list[dict]) -> list[dict]:
 
     for item in items:
         try:
-            page = _create_page(notion, database_id, item)
+            page = _create_full_page(notion, database_id, item)
             logger.info("✅ 写入成功: %s (page_id: %s)", item.get("title", "?"), page["id"])
             results.append({"success": True, "page_id": page["id"], "title": item.get("title", "")})
         except Exception as e:
             logger.error("❌ 写入失败: %s — %s", item.get("title", "?"), e)
             results.append({
-                "success": False,
-                "page_id": None,
-                "title": item.get("title", ""),
-                "error": str(e),
+                "success": False, "page_id": None,
+                "title": item.get("title", ""), "error": str(e),
             })
 
     success = sum(1 for r in results if r["success"])
@@ -112,8 +413,8 @@ def save_to_notion(items: list[dict]) -> list[dict]:
 
 # ─────────────────────────── 内部实现 ───────────────────────────
 
-def _create_page(notion: Client, database_id: str, item: dict) -> dict:
-    """根据双线结构构造 Notion Page 并创建。"""
+def _create_full_page(notion: Client, database_id: str, item: dict) -> dict:
+    """兼容旧流程：创建包含完整双线解读的 Notion Page。"""
     title = item.get("title", "") or "（无标题）"
 
     body_consumer = item.get("body_consumer", "") or ""
@@ -122,12 +423,10 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
 
     source_label = item.get("source_label") or "Twitter/X"
     target_audience = item.get("target_audience", "") or ""
-
     metrics_str = _format_metrics(item.get("metrics", {}) or {})
 
     base_props: dict[str, Any] = {
         "爆款标题": {"title": [{"text": {"content": _truncate(title, 100)}}]},
-        # 入门读者线写入既有的「小白解读&搞钱脑洞」字段（字段名为历史命名，内容为新版克制版解读）
         "小白解读&搞钱脑洞": {
             "rich_text": [{"text": {"content": _truncate(body_consumer or combined_body, 2000)}}],
         },
@@ -160,13 +459,12 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
                 .strftime("%Y-%m-%dT%H:%M:%S+08:00"),
             },
         },
-        "流程状态": {"status": {"name": "Drafting"}},
+        "内容阶段": {"select": {"name": STAGE_DONE}},
     }
 
     if target_audience in TARGET_AUDIENCES:
         base_props["适合人群"] = {"select": {"name": target_audience}}
 
-    # 评分元信息
     selection_score = item.get("selection_score")
     if isinstance(selection_score, (int, float)):
         base_props["入选分数"] = {"number": float(selection_score)}
@@ -212,12 +510,11 @@ def _create_page(notion: Client, database_id: str, item: dict) -> dict:
         page = _create_page_with_field_fallback(notion, database_id, base_props, e)
 
     _append_body_blocks(notion, page["id"], item)
-
     return page
 
 
 def _create_page_with_field_fallback(notion: Client, database_id: str, props: dict, last_err: Exception) -> dict:
-    """逐步移除可选字段重试，避免因数据库 schema 不完整而整条写入失败。"""
+    """逐步移除可选字段重试。"""
     err_str = str(last_err)
     optional_keys = (
         "配图描述", "适合视频", "视频形式", "视频开场钩子",
@@ -225,6 +522,7 @@ def _create_page_with_field_fallback(notion: Client, database_id: str, props: di
         "推荐理由", "反差角度", "适合人群",
         "独立开发者解读", "互动指标",
         "入选分数", "入选信号", "技术方向",
+        "一句话摘要", "角度提示", "我的角度", "关联条目", "内容阶段",
     )
     if any(k in err_str for k in optional_keys) or "property" in err_str.lower():
         for key in optional_keys:
@@ -303,32 +601,28 @@ def _video_script_blocks(script: str) -> list[dict]:
 
 def _heading2(text: str) -> dict:
     return {
-        "object": "block",
-        "type": "heading_2",
+        "object": "block", "type": "heading_2",
         "heading_2": {"rich_text": [{"type": "text", "text": {"content": text}}]},
     }
 
 
 def _heading3(text: str) -> dict:
     return {
-        "object": "block",
-        "type": "heading_3",
+        "object": "block", "type": "heading_3",
         "heading_3": {"rich_text": [{"type": "text", "text": {"content": text}}]},
     }
 
 
 def _paragraph(text: str) -> dict:
     return {
-        "object": "block",
-        "type": "paragraph",
+        "object": "block", "type": "paragraph",
         "paragraph": {"rich_text": [{"type": "text", "text": {"content": text}}]},
     }
 
 
 def _callout(emoji: str, text: str) -> dict:
     return {
-        "object": "block",
-        "type": "callout",
+        "object": "block", "type": "callout",
         "callout": {
             "rich_text": [{"type": "text", "text": {"content": text}}],
             "icon": {"type": "emoji", "emoji": emoji},
@@ -341,7 +635,6 @@ def _divider() -> dict:
 
 
 def _paragraphs_from_text(text: str) -> list[dict]:
-    """把多段文本按双换行拆成段落 block。"""
     blocks: list[dict] = []
     for seg in [s.strip() for s in text.split("\n\n") if s.strip()]:
         blocks.append(_paragraph(_truncate(seg, 1900)))
@@ -375,7 +668,6 @@ def _compose_combined_body(body_consumer: str, body_builder: str) -> str:
 
 
 def _safe_tag(name: Any) -> str:
-    """Notion multi_select 选项名不能含逗号。"""
     if not isinstance(name, str):
         name = str(name)
     return name.replace(",", "／").strip()[:80]

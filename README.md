@@ -117,28 +117,49 @@ ENABLED_SOURCES=hackernews,github python main.py
 
 启动时自动 `ensure` 下列字段；已存在则跳过。
 
+### 两步流水线新增字段
+
+| 字段 | 类型 | 说明 | 填写时机 |
+|------|------|------|---------|
+| 一句话摘要 | Rich Text | ≤60 字事实摘要（"发生了什么"） | Step 1 |
+| 角度提示 | Rich Text | 2-3 个可能的解读角度 | Step 1 |
+| 我的角度 | Rich Text | **你自己写**：你对这条信息的独立思考 | 人工 |
+| 关联条目 | Rich Text | 同一事件在其他平台的讨论 | Step 1 |
+| 内容阶段 | Select | 素材 → 选中待解读 → 解读完成 | 自动+人工 |
+
+### 评分与元信息
+
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| 爆款标题 | Title | 入门读者线 titles[0]；缺失时用原文标题兜底 |
-| 推荐理由 | Rich Text | 30-60 字一句话推荐 |
-| 反差角度 | Rich Text | 反直觉视角 |
+| 爆款标题 | Title | ≤30 字完整标题 |
+| 推荐理由 | Rich Text | Step 1 简短版 / Step 2 完整版 |
+| 反差角度 | Rich Text | Step 2 填写 |
 | 适合人群 | Select | 小白副业党 / 独立开发者 / 两者皆可 |
 | 入选分数 | Number | 0-100 综合评分 |
 | 入选信号 | Multi-select | 受控词表（6 项） |
 | 技术方向 | Multi-select | 受控词表（12 项） |
+
+### 内容字段（Step 2 填写）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
 | 小白解读&搞钱脑洞 | Rich Text | 入门读者线正文（字段名为历史命名） |
 | 独立开发者解读 | Rich Text | 独立开发者线正文 |
 | 配图描述 | Rich Text | 3-4 张图 prompt |
+| 适合视频 / 视频形式 / 视频开场钩子 | Select / Select / Rich Text | 视频元数据 |
+
+### 来源信息（Step 1 填写）
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
 | 数据来源平台 | Select | Twitter/X / Hacker News / Product Hunt / GitHub Trending / Reddit |
-| 互动指标 | Rich Text | 平台原生 metrics（⬆️⭐👍💬❤️ 等） |
+| 互动指标 | Rich Text | 平台原生 metrics |
 | 原文内容 / 原文链接 / 原文作者/账号 | Rich Text / URL / Rich Text | 原始信息 |
 | 引用原文 / 引用作者 | Rich Text | Twitter quote tweet 时填充 |
 | 关键词/Tags | Multi-select | 自由标签 |
-| 适合视频 / 视频形式 / 视频开场钩子 | Select / Select / Rich Text | 视频元数据 |
 | 采集日期 | Date | 写入时间 |
-| 流程状态 | Status | 默认 `Drafting` |
 
-页面正文包含 callout（推荐理由 + 反差角度）+ 入门读者视角段落 + 独立开发者视角段落 + 视频脚本（适合视频时）。
+页面正文（Step 2 追加）包含 callout（推荐理由 + 反差角度）+ 入门读者视角段落 + 独立开发者视角段落 + 视频脚本（适合视频时）。
 
 ## 内容方法论
 
