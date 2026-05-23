@@ -29,30 +29,18 @@ from modules.ai_processor import (
 logger = logging.getLogger(__name__)
 
 
-# 通用色板（按受控词表顺序循环）
-_PALETTE = [
-    "blue", "green", "orange", "purple", "pink",
-    "yellow", "red", "brown", "gray", "default",
-]
-
-
 def _select_options(values: list[str]) -> list[dict]:
-    return [
-        {"name": name, "color": _PALETTE[i % len(_PALETTE)]}
-        for i, name in enumerate(values)
-    ]
+    """构造 select options 列表。不指定 color，由 Notion 自动分配/保留。
+
+    指定 color 会与数据库中已存在的同名 option 冲突（Notion API 在 databases.update
+    时若 color 不同会返回 400 'Cannot update color of select with name: X.'）。
+    """
+    return [{"name": name} for name in values]
 
 
 AUTO_PROPERTIES: dict[str, dict] = {
     # 视频元数据
-    "适合视频": {
-        "select": {
-            "options": [
-                {"name": "是", "color": "green"},
-                {"name": "否", "color": "gray"},
-            ]
-        },
-    },
+    "适合视频": {"select": {"options": [{"name": "是"}, {"name": "否"}]}},
     "视频形式": {"select": {"options": _select_options(VIDEO_FORMATS)}},
     "视频开场钩子": {"rich_text": {}},
 
