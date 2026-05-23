@@ -30,8 +30,17 @@ from modules.sources.base import format_metrics_inline
 
 logger = logging.getLogger(__name__)
 
-MINIMAX_BASE_URL = "https://api.minimax.chat/v1"
-MINIMAX_MODEL = "MiniMax-M2.5"
+# MiniMax 端点矩阵（2026 版）
+#  - 按量计费 sk-api-...：走 https://api.minimax.chat/v1（旧站，仍可用）
+#  - Token Plan sk-cp-...：必须走 https://api.minimaxi.com/v1（国内）或 api.minimax.io/v1（海外）
+#  - 用错站点会返回 401 invalid api key (2049)
+# 通过 MINIMAX_BASE_URL 环境变量可显式覆盖；否则按 key 前缀自动选择。
+MINIMAX_DEFAULT_BASE_URL_BY_PREFIX = {
+    "sk-cp-": "https://api.minimaxi.com/v1",
+    "sk-api-": "https://api.minimax.chat/v1",
+}
+MINIMAX_FALLBACK_BASE_URL = "https://api.minimaxi.com/v1"
+MINIMAX_MODEL = os.getenv("MINIMAX_MODEL", "MiniMax-M2.5")
 
 
 SYSTEM_PROMPT = """\
@@ -119,6 +128,7 @@ def process_content(items: list[dict]) -> list[dict]:
     if not api_key:
         raise ValueError("缺少 MINIMAX_API_KEY 环境变量")
 
+    base_url = _resolve_minimax_base_url(api_key)
     pick_limit = int(os.getenv("AI_PICK_LIMIT", "5"))
     items = _normalize_legacy_inputs(items)
 
@@ -126,7 +136,8 @@ def process_content(items: list[dict]) -> list[dict]:
         logger.warning("没有可处理的输入条目")
         return []
 
-    client = OpenAI(api_key=api_key, base_url=MINIMAX_BASE_URL)
+    logger.info("使用 MiniMax base_url=%s, model=%s", base_url, MINIMAX_MODEL)
+    client = OpenAI(api_key=api_key, base_url=base_url)
 
     items_block = _format_items_for_prompt(items)
     sources_context = _load_sources_context()
@@ -161,6 +172,22 @@ def process_content(items: list[dict]) -> list[dict]:
 
 
 # ─────────────────────────── 私有辅助 ───────────────────────────
+
+def _resolve_minimax_base_url(api_key: str) -> str:
+    """根据 API Key 前缀推断 base URL；MINIMAX_BASE_URL 环境变量可强制覆盖。
+
+    - sk-cp-... (Token Plan)   → api.minimaxi.com/v1
+    - sk-api-... (按量计费)    → api.minimax.chat/v1
+    - 其他前缀 / 无法识别       → 默认 api.minimaxi.com/v1
+    """
+    explicit = os.getenv("MINIMAX_BASE_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    for prefix, url in MINIMAX_DEFAULT_BASE_URL_BY_PREFIX.items():
+        if api_key.startswith(prefix):
+            return url
+    return MINIMAX_FALLBACK_BASE_URL
+
 
 def _build_task_instruction(pick_limit: int) -> str:
     return (
