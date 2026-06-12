@@ -14,7 +14,7 @@ Step 2 — 深度解读 ``deep_process()``
 环境变量：
 - MINIMAX_API_KEY       必填
 - AI_PICK_LIMIT         可选，深度解读条数（默认 5）
-- BRIEF_MIN_SCORE       可选，素材简报最低分（默认 0 = 全量入库）
+- BRIEF_MIN_SCORE       可选，素材简报最低入库分（默认 55；设 0 全量入库）
 - MINIMAX_MODEL         可选，覆盖默认模型（默认 MiniMax-M2.7）
 - MINIMAX_BASE_URL      可选，强制覆盖端点
 """
@@ -115,7 +115,9 @@ def brief_content(items: list[dict]) -> list[dict]:
     client = OpenAI(api_key=api_key, base_url=base_url)
 
     sources_context = _load_sources_context()
-    min_score = int(os.getenv("BRIEF_MIN_SCORE", "0"))
+    # 低于此分的条目不入库：典型噪音是「信息待补充」类空仓库（40-50 分），
+    # 它们只会增加每日浏览成本。需要全量入库时设 BRIEF_MIN_SCORE=0。
+    min_score = int(os.getenv("BRIEF_MIN_SCORE", "55"))
 
     # 分批调用：一次塞几十条会让输出超过 max_tokens 被截断，整批 JSON 解析失败全部丢弃；
     # 分批后单批失败只影响该批。批内编号（original_item_index / related_items）相对各批独立。

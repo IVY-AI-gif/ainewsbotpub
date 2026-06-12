@@ -1,15 +1,17 @@
 """
 AI News Bot — 主程序入口
 
-两步流水线：
-1. ``brief``  — 多源聚合 → AI 素材简报（评分 + 摘要 + 角度提示）→ 全量写入 Notion Inbox
-2. ``deep``   — 读取 Notion 中「选中待解读」的条目 → AI 深度解读（双线 + 视频脚本）→ 回写 Notion
+流水线：
+1.   ``brief``  — 多源聚合 → AI 素材简报（评分 + 摘要 + 角度提示）→ 写入 Notion Inbox
+1.5  ``cards``  — 读取今日素材 → 聚类去重 → 选出 1-3 张「今日选题卡」→ 写入 Notion
+2.   ``deep``   — 读取 Notion 中「选中待解读」的条目 → AI 深度解读（双线 + 视频脚本）→ 回写 Notion
 
-默认同时执行两步：先 brief 新条目，再 deep 处理之前选中的条目。
+默认顺序执行：brief 有新条目时自动跑选题卡，最后 deep 处理之前选中的条目。
 
 用法：
-    python main.py              # 两步都跑
+    python main.py              # 全流程
     python main.py --brief-only # 只跑素材简报（Step 1）
+    python main.py --cards-only # 只跑选题卡（Step 1.5，基于今天已入库的素材）
     python main.py --deep-only  # 只跑深度解读（Step 2）
     python main.py --legacy     # 旧模式：一步到位（评分 + 筛选 + 双线解读一次完成）
 """
@@ -43,6 +45,10 @@ def parse_args() -> argparse.Namespace:
     group.add_argument(
         "--deep-only", action="store_true",
         help="只执行 Step 2：深度解读（读取选中条目 → 双线解读 → 回写 Notion）",
+    )
+    group.add_argument(
+        "--cards-only", action="store_true",
+        help="只执行 Step 1.5：选题卡（读取今日素材 → 聚类选题 → 写入 Notion）",
     )
     group.add_argument(
         "--legacy", action="store_true",
@@ -84,6 +90,39 @@ def run_brief() -> int:
 
     logger.info("====== Step 1/2: 写入 Notion Inbox ======")
     results = save_briefs_to_notion(briefs)
+    return sum(1 for r in results if r["success"])
+
+
+def run_topic_cards() -> int:
+    """Step 1.5: 读取今日素材 → 聚类选题 → 选题卡写入 Notion。返回成功条数。
+
+    选题卡基于「今天全部素材」而非本次新增，因此一天多跑也能给出全局最优选题；
+    重跑会先归档今天的旧卡，不产生重复。
+    """
+    from modules.topic_selector import select_topic_cards
+    from modules.notion_writer import (
+        archive_today_topic_cards,
+        fetch_today_briefs,
+        save_topic_cards_to_notion,
+    )
+
+    if int(os.getenv("TOPIC_CARDS_MAX", "3")) <= 0:
+        logger.info("TOPIC_CARDS_MAX=0，跳过选题卡环节")
+        return 0
+
+    logger.info("====== Step 1.5: 每日选题卡 ======")
+    briefs = fetch_today_briefs()
+    if not briefs:
+        logger.info("今天还没有素材入库，跳过选题")
+        return 0
+
+    cards = select_topic_cards(briefs)
+    if not cards:
+        logger.warning("选题官未返回有效选题卡")
+        return 0
+
+    archive_today_topic_cards()
+    results = save_topic_cards_to_notion(cards)
     return sum(1 for r in results if r["success"])
 
 
@@ -141,19 +180,31 @@ def main() -> None:
         logger.info("====== [Legacy] 全部完成: %d 条写入 Notion ======", count)
         return
 
+    if args.cards_only:
+        card_count = run_topic_cards()
+        logger.info("====== 全部完成: 选题卡 %d 张 ======", card_count)
+        return
+
     brief_count = 0
+    card_count = 0
     deep_count = 0
 
     if not args.deep_only:
         brief_count = run_brief()
         logger.info("素材简报完成: %d 条入库", brief_count)
+        if brief_count > 0:
+            card_count = run_topic_cards()
+            logger.info("选题卡完成: %d 张", card_count)
 
     if not args.brief_only:
         deep_count = run_deep()
         if deep_count > 0:
             logger.info("深度解读完成: %d 条回写", deep_count)
 
-    logger.info("====== 全部完成: 素材 %d 条, 深度解读 %d 条 ======", brief_count, deep_count)
+    logger.info(
+        "====== 全部完成: 素材 %d 条, 选题卡 %d 张, 深度解读 %d 条 ======",
+        brief_count, card_count, deep_count,
+    )
 
 
 if __name__ == "__main__":

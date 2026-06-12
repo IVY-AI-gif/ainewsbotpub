@@ -33,11 +33,12 @@ logger = logging.getLogger(__name__)
 
 # ─────────────────────────── 内容阶段 ───────────────────────────
 
+STAGE_TOPIC = "今日选题"
 STAGE_INBOX = "素材"
 STAGE_SELECTED = "选中待解读"
 STAGE_DONE = "解读完成"
 
-CONTENT_STAGES = [STAGE_INBOX, STAGE_SELECTED, STAGE_DONE]
+CONTENT_STAGES = [STAGE_TOPIC, STAGE_INBOX, STAGE_SELECTED, STAGE_DONE]
 
 
 def _select_options(values: list[str]) -> list[dict]:
@@ -240,6 +241,229 @@ def fetch_existing_urls(lookback_days: int = 7) -> set[str]:
 
     logger.info("已入库链接 %d 条（最近 %d 天）", len(urls), lookback_days)
     return urls
+
+
+# ═══════════════════════════════════════════════════════════════
+# Step 1.5: 每日选题卡
+# ═══════════════════════════════════════════════════════════════
+
+def fetch_today_briefs() -> list[dict]:
+    """读取今天入库、内容阶段=「素材」的条目，供选题卡环节聚类排序。"""
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key or not database_id:
+        return []
+
+    notion = Client(auth=api_key)
+    today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    items: list[dict] = []
+    cursor: str | None = None
+    try:
+        while True:
+            kwargs: dict[str, Any] = {
+                "database_id": database_id,
+                "filter": {"and": [
+                    {"property": "采集日期", "date": {"on_or_after": today}},
+                    {"property": "内容阶段", "select": {"equals": STAGE_INBOX}},
+                ]},
+                "page_size": 100,
+            }
+            if cursor:
+                kwargs["start_cursor"] = cursor
+            response = notion.databases.query(**kwargs)
+            for page in response.get("results", []):
+                props = page.get("properties", {})
+                items.append({
+                    "title": _extract_title(props.get("爆款标题", {})),
+                    "one_line_summary": _extract_rich_text(props.get("一句话摘要", {})),
+                    "selection_score": _extract_number(props.get("入选分数", {})),
+                    "selection_signals": _extract_multi_select(props.get("入选信号", {})),
+                    "source_label": _extract_select(props.get("数据来源平台", {})),
+                    "original_url": _extract_url(props.get("原文链接", {})),
+                    "metrics_inline": _extract_rich_text(props.get("互动指标", {})),
+                    "related_items_text": _extract_rich_text(props.get("关联条目", {})),
+                })
+            if not response.get("has_more"):
+                break
+            cursor = response.get("next_cursor")
+    except Exception as e:
+        logger.warning("查询今日素材失败: %s", e)
+        return []
+
+    logger.info("读取今日素材 %d 条（%s 起）", len(items), today)
+    return items
+
+
+def archive_today_topic_cards() -> int:
+    """归档今天已生成的选题卡，保证重跑选题环节不产生重复卡片。"""
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key or not database_id:
+        return 0
+
+    notion = Client(auth=api_key)
+    today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    archived = 0
+    try:
+        response = notion.databases.query(
+            database_id=database_id,
+            filter={"and": [
+                {"property": "采集日期", "date": {"on_or_after": today}},
+                {"property": "内容阶段", "select": {"equals": STAGE_TOPIC}},
+            ]},
+        )
+        for page in response.get("results", []):
+            notion.pages.update(page_id=page["id"], archived=True)
+            archived += 1
+    except Exception as e:
+        logger.warning("归档旧选题卡失败: %s", e)
+        return archived
+
+    if archived:
+        logger.info("已归档今天的旧选题卡 %d 张", archived)
+    return archived
+
+
+def save_topic_cards_to_notion(cards: list[dict]) -> list[dict]:
+    """将选题卡写入 Notion，内容阶段标记为「今日选题」。"""
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key:
+        raise ValueError("缺少 NOTION_API_KEY 环境变量")
+    if not database_id:
+        raise ValueError("缺少 NOTION_DATABASE_ID 环境变量")
+
+    notion = Client(auth=api_key)
+    results: list[dict] = []
+    for card in cards:
+        try:
+            page = _create_topic_card_page(notion, database_id, card)
+            logger.info("🎯 选题卡入库: %s (page_id: %s)", card.get("card_title", "?"), page["id"])
+            results.append({"success": True, "page_id": page["id"], "title": card.get("card_title", "")})
+        except Exception as e:
+            logger.error("❌ 选题卡入库失败: %s — %s", card.get("card_title", "?"), e)
+            results.append({
+                "success": False, "page_id": None,
+                "title": card.get("card_title", ""), "error": str(e),
+            })
+
+    success = sum(1 for r in results if r["success"])
+    logger.info("选题卡写入完成: %d/%d 成功", success, len(results))
+    return results
+
+
+def _create_topic_card_page(notion: Client, database_id: str, card: dict) -> dict:
+    """创建选题卡页面：属性放结论，正文放钩子 + 待办清单 + 来源。"""
+    priority = card.get("priority", 1)
+    title = f"🎯 选题{priority}｜{card.get('card_title', '')}"
+    formats_str = " + ".join(card.get("formats") or [])
+
+    hooks_lines = []
+    if card.get("xhs_hook"):
+        hooks_lines.append(f"小红书：{card['xhs_hook']}")
+    if card.get("wechat_hook"):
+        hooks_lines.append(f"公众号：{card['wechat_hook']}")
+    if card.get("video_hook"):
+        hooks_lines.append(f"视频号：{card['video_hook']}")
+
+    refs_lines = []
+    for ref in card.get("source_refs") or []:
+        line = f"[{ref.get('source_label', '')}] {ref.get('title', '')}"
+        if ref.get("url"):
+            line += f"\n{ref['url']}"
+        refs_lines.append(line)
+
+    props: dict[str, Any] = {
+        "爆款标题": {"title": [{"text": {"content": _truncate(title, 100)}}]},
+        "一句话摘要": {
+            "rich_text": [{"text": {"content": _truncate(card.get("event_summary", ""), 2000)}}],
+        },
+        "推荐理由": {
+            "rich_text": [{"text": {"content": _truncate(
+                f"建议形式：{formats_str}\n{card.get('heat_window', '')}", 2000)}}],
+        },
+        "角度提示": {
+            "rich_text": [{"text": {"content": _truncate("\n".join(hooks_lines), 2000)}}],
+        },
+        "采集日期": {
+            "date": {
+                "start": datetime.now(timezone(timedelta(hours=8)))
+                .strftime("%Y-%m-%dT%H:%M:%S+08:00"),
+            },
+        },
+        "内容阶段": {"select": {"name": STAGE_TOPIC}},
+    }
+    if refs_lines:
+        props["关联条目"] = {
+            "rich_text": [{"text": {"content": _truncate("\n".join(refs_lines), 2000)}}],
+        }
+
+    try:
+        page = notion.pages.create(parent={"database_id": database_id}, properties=props)
+    except Exception as e:
+        page = _create_page_with_field_fallback(notion, database_id, props, e)
+
+    _append_topic_card_blocks(notion, page["id"], card)
+    return page
+
+
+def _append_topic_card_blocks(notion: Client, page_id: str, card: dict):
+    """选题卡正文：为什么是今天 → 三平台钩子 → 待办清单 → 来源链接。"""
+    blocks: list[dict] = []
+
+    heat = (card.get("heat_window") or "").strip()
+    if heat:
+        blocks.append(_callout("🔥", f"为什么是今天写：{heat}"))
+
+    summary = (card.get("event_summary") or "").strip()
+    if summary:
+        blocks.append(_paragraph(_truncate(summary, 1900)))
+
+    first_line = (card.get("first_line") or "").strip()
+    if first_line:
+        blocks.append(_callout("✍️", f"开头参考：{first_line}"))
+
+    formats = card.get("formats") or []
+    hooks = [
+        ("小红书快讯", "小红书封面标题", card.get("xhs_hook", "")),
+        ("公众号实测", "公众号标题", card.get("wechat_hook", "")),
+        ("视频号", "视频号 3 秒钩子", card.get("video_hook", "")),
+    ]
+    hook_blocks = []
+    for fmt, label, hook in hooks:
+        if not hook:
+            continue
+        mark = "✅" if fmt in formats else "▫️"
+        hook_blocks.append(_paragraph(f"{mark} {label}：{hook}"))
+    if hook_blocks:
+        blocks.append(_divider())
+        blocks.append(_heading2("三平台吃法"))
+        blocks.extend(hook_blocks)
+
+    todo_list = card.get("todo_list") or []
+    if todo_list:
+        blocks.append(_divider())
+        blocks.append(_heading2("你要亲手做的事"))
+        blocks.extend(_todo(_truncate(t, 1900)) for t in todo_list)
+
+    refs = card.get("source_refs") or []
+    if refs:
+        blocks.append(_divider())
+        blocks.append(_heading2("来源条目"))
+        for ref in refs:
+            text = f"[{ref.get('source_label', '')}] {ref.get('title', '')}"
+            url = ref.get("url", "")
+            if url:
+                text += f"\n{url}"
+            blocks.append(_paragraph(_truncate(text, 1900)))
+
+    if not blocks:
+        return
+    try:
+        for chunk in _chunked(blocks, 90):
+            notion.blocks.children.append(block_id=page_id, children=chunk)
+    except Exception as e:
+        logger.warning("选题卡正文写入失败: %s", e)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -656,6 +880,16 @@ def _paragraph(text: str) -> dict:
     return {
         "object": "block", "type": "paragraph",
         "paragraph": {"rich_text": [{"type": "text", "text": {"content": text}}]},
+    }
+
+
+def _todo(text: str) -> dict:
+    return {
+        "object": "block", "type": "to_do",
+        "to_do": {
+            "rich_text": [{"type": "text", "text": {"content": text}}],
+            "checked": False,
+        },
     }
 
 
