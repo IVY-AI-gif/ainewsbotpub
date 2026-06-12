@@ -294,6 +294,43 @@ def fetch_today_briefs() -> list[dict]:
     return items
 
 
+def fetch_recent_topic_card_titles(days: int = 3) -> list[str]:
+    """读取最近 N 天（不含今天）的选题卡标题，供选题官避免连续几天出同一个选题。
+
+    今天的卡不算「已出过」：重跑选题时它们会被归档替换，避开它们反而会
+    把当天的最佳选题挤掉。
+    """
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key or not database_id or days <= 0:
+        return []
+
+    notion = Client(auth=api_key)
+    now = datetime.now(timezone(timedelta(hours=8)))
+    since = (now - timedelta(days=days)).strftime("%Y-%m-%d")
+    today = now.strftime("%Y-%m-%d")
+    titles: list[str] = []
+    try:
+        response = notion.databases.query(
+            database_id=database_id,
+            filter={"and": [
+                {"property": "采集日期", "date": {"on_or_after": since}},
+                {"property": "采集日期", "date": {"before": today}},
+                {"property": "内容阶段", "select": {"equals": STAGE_TOPIC}},
+            ]},
+        )
+        for page in response.get("results", []):
+            title = _extract_title(page.get("properties", {}).get("爆款标题", {}))
+            # 去掉「🎯 选题N｜」前缀，只留选题名
+            title = re.sub(r"^🎯\s*选题\d+｜", "", title).strip()
+            if title:
+                titles.append(title)
+    except Exception as e:
+        logger.warning("查询近期选题卡失败: %s", e)
+        return []
+    return titles
+
+
 def archive_today_topic_cards() -> int:
     """归档今天已生成的选题卡，保证重跑选题环节不产生重复卡片。"""
     api_key = os.getenv("NOTION_API_KEY")

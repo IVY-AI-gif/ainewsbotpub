@@ -70,7 +70,11 @@ VIDEO_FORMATS = ["工具教程", "行业观察", "实战案例", "其他"]
 # ═══════════════════════════════════════════════════════════════
 
 BRIEF_SYSTEM_PROMPT = f"""\
-你是一位 AI 行业情报分析师。每天收到 30-50 条来自 Twitter / Hacker News / Product Hunt / GitHub Trending / Reddit 的候选条目，需要为**每一条**做快速研判。
+你是一位 AI 行业情报分析师。每天收到 30-50 条来自 Twitter / Hacker News / Product Hunt / GitHub Trending / Reddit / 官方博客（OpenAI、DeepMind 等一线公司）/ HF Daily Papers（社区投票筛过的论文）的候选条目，需要为**每一条**做快速研判。
+
+补充研判规则：
+- 官方博客条目：来源即第一手（入选信号「原文权威」通常成立），重点判断这次发布对从业者的实际影响有多大。
+- HF Papers 条目：是论文，重点判断「能不能向非研究员讲明白、有没有可落地的启发」，纯理论且无法转述的论文给低分。
 
 ## 核心原则
 
@@ -827,6 +831,12 @@ def _format_extra_hints(source: str, extra: dict) -> str:
         topics = extra.get("topics") or []
         if topics:
             pairs.append(f"主题={','.join(topics[:5])}")
+    elif source == "official_blogs":
+        if extra.get("feed"):
+            pairs.append(f"博客={extra['feed']}")
+    elif source == "hf_papers":
+        if extra.get("arxiv_id"):
+            pairs.append(f"arXiv={extra['arxiv_id']}")
     return " | ".join(pairs)
 
 

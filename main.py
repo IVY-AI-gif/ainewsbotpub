@@ -102,6 +102,7 @@ def run_topic_cards() -> int:
     from modules.topic_selector import select_topic_cards
     from modules.notion_writer import (
         archive_today_topic_cards,
+        fetch_recent_topic_card_titles,
         fetch_today_briefs,
         save_topic_cards_to_notion,
     )
@@ -116,7 +117,11 @@ def run_topic_cards() -> int:
         logger.info("今天还没有素材入库，跳过选题")
         return 0
 
-    cards = select_topic_cards(briefs)
+    recent_titles = fetch_recent_topic_card_titles(days=3)
+    if recent_titles:
+        logger.info("最近 3 天已出选题 %d 个，本次选题将避开", len(recent_titles))
+
+    cards = select_topic_cards(briefs, recent_titles)
     if not cards:
         logger.warning("选题官未返回有效选题卡")
         return 0

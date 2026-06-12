@@ -68,8 +68,14 @@ TOPIC_SYSTEM_PROMPT = f"""\
 """
 
 
-def select_topic_cards(briefs: list[dict]) -> list[dict]:
-    """从当日素材简报中选出 Top N 选题卡。返回已解析并补全来源引用的卡片列表。"""
+def select_topic_cards(briefs: list[dict], recent_titles: list[str] | None = None) -> list[dict]:
+    """从当日素材简报中选出 Top N 选题卡。返回已解析并补全来源引用的卡片列表。
+
+    Args:
+        briefs: 今日素材简报列表。
+        recent_titles: 最近几天已出过的选题卡标题，选题官会避免重复
+            （除非该事件有重大新进展）。
+    """
     api_key = os.getenv("MINIMAX_API_KEY")
     if not api_key:
         raise ValueError("缺少 MINIMAX_API_KEY 环境变量")
@@ -84,8 +90,14 @@ def select_topic_cards(briefs: list[dict]) -> list[dict]:
     user_prompt = (
         f"以下是今天（{date.today().isoformat()}）的 {len(briefs)} 条素材简报：\n\n"
         f"{_format_briefs_for_prompt(briefs)}\n\n"
-        f"{_build_topic_instruction(max_cards)}"
     )
+    if recent_titles:
+        recent_block = "\n".join(f"- {t}" for t in recent_titles)
+        user_prompt += (
+            f"## 最近几天已出过的选题（避免重复；除非今天有重大新进展才允许跟进，"
+            f"且卡内说明新进展是什么）\n{recent_block}\n\n"
+        )
+    user_prompt += _build_topic_instruction(max_cards)
 
     logger.info("调用 MiniMax %s（每日选题官）：%d 条素材 → 最多 %d 张选题卡",
                 MINIMAX_MODEL, len(briefs), max_cards)
