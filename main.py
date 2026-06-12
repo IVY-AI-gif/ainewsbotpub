@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from dotenv import load_dotenv
@@ -54,12 +55,25 @@ def run_brief() -> int:
     """Step 1: 多源聚合 → AI 素材简报 → Notion Inbox。返回成功写入条数。"""
     from modules.data_fetcher import fetch_all
     from modules.ai_processor import brief_content
-    from modules.notion_writer import save_briefs_to_notion
+    from modules.notion_writer import fetch_existing_urls, save_briefs_to_notion
 
     logger.info("====== Step 1/2: 多源聚合 ======")
     items = fetch_all()
     if not items:
         logger.warning("所有数据源均无输出")
+        return 0
+
+    # 增量去重：跳过最近 N 天已入库的链接（DEDUP_LOOKBACK_DAYS=0 关闭）
+    lookback = int(os.getenv("DEDUP_LOOKBACK_DAYS", "7"))
+    existing_urls = fetch_existing_urls(lookback)
+    if existing_urls:
+        before = len(items)
+        items = [it for it in items if not it.get("url") or it["url"] not in existing_urls]
+        skipped = before - len(items)
+        if skipped:
+            logger.info("增量去重：跳过 %d 条已入库条目，剩余 %d 条", skipped, len(items))
+    if not items:
+        logger.info("所有候选条目均已入库，本次无新增")
         return 0
 
     logger.info("====== Step 1/2: AI 素材简报（%d 条候选）======", len(items))

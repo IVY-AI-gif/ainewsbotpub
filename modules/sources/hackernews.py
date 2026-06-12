@@ -3,7 +3,7 @@ Hacker News 数据源（Firebase API，免费、无需 Key）
 
 策略：
 1. /topstories.json 取首屏排行
-2. 顺序拉取 /item/{id}.json，过滤出近 24h、score>=阈值、且与 AI / Builder 相关的条目
+2. 并行拉取 /item/{id}.json，过滤出近 48h、score>=阈值、且与 AI / Builder 相关的条目
 3. 标题/正文中关键词匹配可放宽（默认全部进入，由 LLM 做最终筛选）
 
 ENV：
@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import requests
@@ -46,12 +47,15 @@ def fetch(limit: int | None = None) -> list[dict]:
         logger.error("[hackernews] topstories 请求失败: %s", e)
         return []
 
+    # 详情接口免费且无速率限制，并行拉取后按排行顺序过滤
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        fetched = list(pool.map(_fetch_item, ids))
+
     items: list[dict] = []
     now_ts = time.time()
-    for hn_id in ids:
+    for hn_id, item in zip(ids, fetched):
         if len(items) >= fetch_limit:
             break
-        item = _fetch_item(hn_id)
         if not item:
             continue
 
@@ -103,9 +107,12 @@ def fetch(limit: int | None = None) -> list[dict]:
     return items
 
 
+_session = requests.Session()
+
+
 def _fetch_item(hn_id: int) -> dict | None:
     try:
-        r = requests.get(f"{API_BASE}/item/{hn_id}.json", timeout=10)
+        r = _session.get(f"{API_BASE}/item/{hn_id}.json", timeout=10)
         r.raise_for_status()
         return r.json()
     except requests.RequestException as e:

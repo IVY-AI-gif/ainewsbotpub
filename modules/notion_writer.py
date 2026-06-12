@@ -203,6 +203,45 @@ def _create_brief_page(notion: Client, database_id: str, item: dict) -> dict:
         return _create_page_with_field_fallback(notion, database_id, props, e)
 
 
+def fetch_existing_urls(lookback_days: int = 7) -> set[str]:
+    """查询最近 N 天已入库页面的「原文链接」，供入库前增量去重。
+
+    查询失败时返回空集合（放弃去重但不阻断流程）。
+    """
+    api_key = os.getenv("NOTION_API_KEY")
+    database_id = os.getenv("NOTION_DATABASE_ID")
+    if not api_key or not database_id or lookback_days <= 0:
+        return set()
+
+    notion = Client(auth=api_key)
+    since = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    urls: set[str] = set()
+    cursor: str | None = None
+    try:
+        while True:
+            kwargs: dict[str, Any] = {
+                "database_id": database_id,
+                "filter": {"property": "采集日期", "date": {"on_or_after": since}},
+                "page_size": 100,
+            }
+            if cursor:
+                kwargs["start_cursor"] = cursor
+            response = notion.databases.query(**kwargs)
+            for page in response.get("results", []):
+                url = _extract_url(page.get("properties", {}).get("原文链接", {}))
+                if url:
+                    urls.add(url)
+            if not response.get("has_more"):
+                break
+            cursor = response.get("next_cursor")
+    except Exception as e:
+        logger.warning("查询已入库链接失败（本次跳过去重）: %s", e)
+        return set()
+
+    logger.info("已入库链接 %d 条（最近 %d 天）", len(urls), lookback_days)
+    return urls
+
+
 # ═══════════════════════════════════════════════════════════════
 # Step 2: 读取选中条目 + 深度解读回写
 # ═══════════════════════════════════════════════════════════════
