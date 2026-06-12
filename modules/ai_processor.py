@@ -114,35 +114,48 @@ def brief_content(items: list[dict]) -> list[dict]:
     logger.info("使用 MiniMax base_url=%s, model=%s", base_url, MINIMAX_MODEL)
     client = OpenAI(api_key=api_key, base_url=base_url)
 
-    items_block = _format_items_for_prompt(items)
     sources_context = _load_sources_context()
-
-    user_prompt = (
-        f"以下是今天（{date.today().isoformat()}）从多源信息流中聚合得到的 {len(items)} 条候选条目：\n\n"
-        f"{items_block}\n\n"
-    )
-    if sources_context:
-        user_prompt += f"## Twitter 作者名片\n{sources_context}\n\n"
-
-    user_prompt += _build_brief_instruction()
-
-    logger.info("调用 MiniMax %s（素材简报）：%d 条候选", MINIMAX_MODEL, len(items))
-    response = client.chat.completions.create(
-        model=MINIMAX_MODEL,
-        messages=[
-            {"role": "system", "content": BRIEF_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.5,
-        max_tokens=16384,
-    )
-
-    raw_output = response.choices[0].message.content.strip()
-    logger.debug("MiniMax 素材简报原始输出:\n%s", raw_output)
-
-    parsed = _parse_ai_response(raw_output)
     min_score = int(os.getenv("BRIEF_MIN_SCORE", "0"))
-    results = _merge_briefs_with_originals(parsed, items, min_score)
+
+    # 分批调用：一次塞几十条会让输出超过 max_tokens 被截断，整批 JSON 解析失败全部丢弃；
+    # 分批后单批失败只影响该批。批内编号（original_item_index / related_items）相对各批独立。
+    batch_size = max(1, int(os.getenv("BRIEF_BATCH_SIZE", "20")))
+    batches = [items[i: i + batch_size] for i in range(0, len(items), batch_size)]
+
+    results: list[dict] = []
+    for bi, batch in enumerate(batches, 1):
+        items_block = _format_items_for_prompt(batch)
+        user_prompt = (
+            f"以下是今天（{date.today().isoformat()}）从多源信息流中聚合得到的 {len(batch)} 条候选条目：\n\n"
+            f"{items_block}\n\n"
+        )
+        if sources_context:
+            user_prompt += f"## Twitter 作者名片\n{sources_context}\n\n"
+
+        user_prompt += _build_brief_instruction()
+
+        logger.info(
+            "调用 MiniMax %s（素材简报 第 %d/%d 批）：%d 条候选",
+            MINIMAX_MODEL, bi, len(batches), len(batch),
+        )
+        try:
+            response = client.chat.completions.create(
+                model=MINIMAX_MODEL,
+                messages=[
+                    {"role": "system", "content": BRIEF_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.5,
+                max_tokens=16384,
+            )
+            raw_output = response.choices[0].message.content.strip()
+            logger.debug("MiniMax 素材简报原始输出（第 %d 批）:\n%s", bi, raw_output)
+            parsed = _parse_ai_response(raw_output)
+        except Exception as e:
+            logger.error("素材简报第 %d/%d 批处理失败，跳过该批: %s", bi, len(batches), e)
+            continue
+        results.extend(_merge_briefs_with_originals(parsed, batch, min_score))
+
     logger.info("素材简报完成：%d 条（最低分过滤 %d）", len(results), min_score)
     return results
 
@@ -340,30 +353,41 @@ def deep_process(selected_items: list[dict]) -> list[dict]:
     base_url = _resolve_minimax_base_url(api_key)
     client = OpenAI(api_key=api_key, base_url=base_url)
 
-    items_block = _format_selected_for_prompt(selected_items)
+    # 深度解读单条输出很长（双线 + 视频脚本），小批处理避免输出被 max_tokens 截断
+    batch_size = max(1, int(os.getenv("DEEP_BATCH_SIZE", "3")))
+    batches = [selected_items[i: i + batch_size] for i in range(0, len(selected_items), batch_size)]
 
-    user_prompt = (
-        f"以下是用户从今日素材中选出的 {len(selected_items)} 条待深度解读的条目：\n\n"
-        f"{items_block}\n\n"
-    )
-    user_prompt += _build_deep_instruction(len(selected_items))
+    results: list[dict] = []
+    for bi, batch in enumerate(batches, 1):
+        items_block = _format_selected_for_prompt(batch)
+        user_prompt = (
+            f"以下是用户从今日素材中选出的 {len(batch)} 条待深度解读的条目：\n\n"
+            f"{items_block}\n\n"
+        )
+        user_prompt += _build_deep_instruction(len(batch))
 
-    logger.info("调用 MiniMax %s（深度解读）：%d 条", MINIMAX_MODEL, len(selected_items))
-    response = client.chat.completions.create(
-        model=MINIMAX_MODEL,
-        messages=[
-            {"role": "system", "content": DEEP_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.6,
-        max_tokens=16384,
-    )
+        logger.info(
+            "调用 MiniMax %s（深度解读 第 %d/%d 批）：%d 条",
+            MINIMAX_MODEL, bi, len(batches), len(batch),
+        )
+        try:
+            response = client.chat.completions.create(
+                model=MINIMAX_MODEL,
+                messages=[
+                    {"role": "system", "content": DEEP_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.6,
+                max_tokens=16384,
+            )
+            raw_output = response.choices[0].message.content.strip()
+            logger.debug("MiniMax 深度解读原始输出（第 %d 批）:\n%s", bi, raw_output)
+            parsed = _parse_ai_response(raw_output)
+        except Exception as e:
+            logger.error("深度解读第 %d/%d 批处理失败，跳过该批: %s", bi, len(batches), e)
+            continue
+        results.extend(_merge_deep_with_selected(parsed, batch))
 
-    raw_output = response.choices[0].message.content.strip()
-    logger.debug("MiniMax 深度解读原始输出:\n%s", raw_output)
-
-    parsed = _parse_ai_response(raw_output)
-    results = _merge_deep_with_selected(parsed, selected_items)
     logger.info("深度解读完成：%d 条", len(results))
     return results
 

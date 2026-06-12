@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from .sources import twitter, hackernews, producthunt, github_trending, reddit
@@ -41,28 +42,55 @@ def fetch_all() -> list[dict]:
     )
 
     logger.info("启用数据源: %s", ", ".join(enabled))
+    valid: list[str] = []
+    for name in enabled:
+        if name in SOURCE_REGISTRY:
+            valid.append(name)
+        else:
+            logger.warning("未知数据源 %s，跳过", name)
+
     all_items: list[dict] = []
     per_source_stats: dict[str, int] = {}
 
-    for name in enabled:
-        fetch_fn = SOURCE_REGISTRY.get(name)
-        if not fetch_fn:
-            logger.warning("未知数据源 %s，跳过", name)
-            continue
-        try:
-            items = fetch_fn() or []
-        except Exception as e:
-            logger.exception("数据源 %s 抓取异常: %s", name, e)
-            items = []
-        per_source_stats[name] = len(items)
-        all_items.extend(items)
+    # 各数据源相互独立，并行抓取；单源失败不影响整体
+    with ThreadPoolExecutor(max_workers=max(1, len(valid))) as pool:
+        futures = {name: pool.submit(_safe_fetch, name) for name in valid}
+        for name in valid:
+            items = futures[name].result()
+            per_source_stats[name] = len(items)
+            all_items.extend(items)
 
+    all_items = _dedupe_items(all_items)
     logger.info(
         "多源聚合完成: 合计 %d 条 (%s)",
         len(all_items),
         ", ".join(f"{k}={v}" for k, v in per_source_stats.items()),
     )
     return all_items
+
+
+def _safe_fetch(name: str) -> list[dict]:
+    try:
+        return SOURCE_REGISTRY[name]() or []
+    except Exception as e:
+        logger.exception("数据源 %s 抓取异常: %s", name, e)
+        return []
+
+
+def _dedupe_items(items: list[dict]) -> list[dict]:
+    """批内去重：优先按 url，无 url 时按 source+item_id。"""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for it in items:
+        key = it.get("url") or f"{it.get('source', '')}:{it.get('item_id', '')}"
+        if key in ("", ":"):
+            out.append(it)  # 无法识别的条目不参与去重
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(it)
+    return out
 
 
 def fetch_tweets(list_id: str | None = None, count: int = 20) -> list[dict]:
