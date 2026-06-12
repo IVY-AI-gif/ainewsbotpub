@@ -58,34 +58,9 @@ ainewsbot/
 
 ## 数据源
 
-| 数据源 | 用途 | 凭证 | 默认抓取量 |
-|--------|------|------|-----------|
-| Twitter List | 行业 KOL、独立开发者推文 | `RAPIDAPI_KEY` + `TWITTER_LIST_ID` | 20 |
-| Hacker News | 新品发布（Show HN）、技术深度 | 免 Key | 15（score ≥ 50） |
-| Product Hunt | 每日热门产品 | `PRODUCTHUNT_TOKEN` | 15 |
-| GitHub Trending | 高 stars 增速、未商业化潜力项目 | 可选 `GITHUB_TOKEN` 提速 | 15 |
-| Reddit | 独立开发者社区 + 用户抱怨/痛点 | 免 Key（云 IP 易被 403） | 25（9 个 sub） |
-| 官方博客 | OpenAI / DeepMind / Google AI / HF 第一手发布 | 免 Key（RSS） | 每源 5（48h 内） |
-| HF Daily Papers | 社区投票筛过的论文 | 免 Key | 10（≥5 票） |
+7 个数据源：Twitter List（需 `RAPIDAPI_KEY` + `TWITTER_LIST_ID`）、Hacker News、Product Hunt（需 `PRODUCTHUNT_TOKEN`）、GitHub Trending、Reddit、官方博客 RSS（OpenAI / DeepMind / Google AI / HF）、HF Daily Papers。缺凭证的源自动跳过。
 
-**Reddit 默认订阅**：`SideProject` / `IndieHackers` / `SaaS` / `Entrepreneur` / `startups` / `ArtificialIntelligence` / `LocalLLaMA` / `ChatGPT` / `ProductManagement`
-
-## 输出结构
-
-每条筛选后的条目包含以下字段：
-
-| 字段 | 内容 |
-|------|------|
-| `selection_score` | 0-100 综合评分 |
-| `selection_signals` | 入选信号（受控）：原文权威 / 数据点强 / 反差视角 / 复刻潜力 / 商业潜力 / 社区热度 |
-| `tech_directions` | 技术方向（受控）：Agent / 推理 / RAG / 多模态 / 代码智能 / 视觉生成 / 视频生成 / 训练优化 / 评测基准 / 行业动态 / 工具与生态 / 用户痛点 |
-| `target_audience` | 小白副业党 / 独立开发者 / 两者皆可 |
-| `recommendation_reason` | 30-60 字一句话推荐理由 |
-| `anti_conventional_angle` | 反直觉视角 |
-| `consumer_line` | `titles` × 3 / `context` / `core_takeaway` / `practical_application` / `discussion_prompt` / `image_prompts` × 3-4 |
-| `builder_line` | `opportunity` / `user_pain` / `replication_path` / `differentiation` / `business_model` / `next_action` |
-| `video_*` | 视频判断 + 6 段式脚本（适合视频时） |
-| `tags` | 自由标签（3-6 个） |
+各源端点、参数与已知限制详见 [`REQUIREMENTS.md`](REQUIREMENTS.md) 的「数据源清单」。
 
 ## 快速开始
 
@@ -102,7 +77,7 @@ cp .env.example .env
 python main.py
 ```
 
-约 2-4 分钟后，Notion 数据库会新增 `AI_PICK_LIMIT` 条（默认 5）双线结构化结果。
+约 2-4 分钟后，Notion 数据库会新增当天的素材简报（≥ `BRIEF_MIN_SCORE` 分，默认 55）和最多 `TOPIC_CARDS_MAX`（默认 3）张「今日选题卡」。
 
 ## 启用 / 禁用数据源
 
@@ -136,55 +111,13 @@ python main.py --cards-only   # 基于今天已入库的素材重新选题
 
 - **增量去重**：每次入库前查询 Notion 中最近 `DEDUP_LOOKBACK_DAYS`（默认 7）天的「原文链接」，已存在的条目直接跳过，不再重复评分与写入；设为 `0` 关闭。同一批内的跨源重复链接也会自动去掉。
 - **LLM 分批**：素材简报按 `BRIEF_BATCH_SIZE`（默认 20）条一批、深度解读按 `DEEP_BATCH_SIZE`（默认 3）条一批调用模型，避免单次输出超过 max_tokens 被截断导致整批丢失；单批失败只影响该批。
-- **并行抓取**：5 个数据源并发执行，Hacker News 详情接口并行拉取，整体抓取耗时取决于最慢的源。
+- **并行抓取**：所有数据源并发执行，Hacker News 详情接口并行拉取，整体抓取耗时取决于最慢的源。
 
 ## 数据库字段
 
-启动时自动 `ensure` 下列字段；已存在则跳过。
+启动时自动 `ensure` 所需字段，已存在则跳过。完整字段表（类型、含义、填写时机、选题卡中的用法）见 [`REQUIREMENTS.md`](REQUIREMENTS.md) 的「数据库字段」——字段规格以那里为唯一出处。
 
-### 两步流水线新增字段
-
-| 字段 | 类型 | 说明 | 填写时机 |
-|------|------|------|---------|
-| 一句话摘要 | Rich Text | ≤60 字事实摘要（"发生了什么"） | Step 1 |
-| 角度提示 | Rich Text | 2-3 个可能的解读角度 | Step 1 |
-| 我的角度 | Rich Text | **你自己写**：你对这条信息的独立思考 | 人工 |
-| 关联条目 | Rich Text | 同一事件在其他平台的讨论 | Step 1 |
-| 内容阶段 | Select | 素材 → 选中待解读 → 解读完成 | 自动+人工 |
-
-### 评分与元信息
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| 爆款标题 | Title | ≤30 字完整标题 |
-| 推荐理由 | Rich Text | Step 1 简短版 / Step 2 完整版 |
-| 反差角度 | Rich Text | Step 2 填写 |
-| 适合人群 | Select | 小白副业党 / 独立开发者 / 两者皆可 |
-| 入选分数 | Number | 0-100 综合评分 |
-| 入选信号 | Multi-select | 受控词表（6 项） |
-| 技术方向 | Multi-select | 受控词表（12 项） |
-
-### 内容字段（Step 2 填写）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| 小白解读&搞钱脑洞 | Rich Text | 入门读者线正文（字段名为历史命名） |
-| 独立开发者解读 | Rich Text | 独立开发者线正文 |
-| 配图描述 | Rich Text | 3-4 张图 prompt |
-| 适合视频 / 视频形式 / 视频开场钩子 | Select / Select / Rich Text | 视频元数据 |
-
-### 来源信息（Step 1 填写）
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| 数据来源平台 | Select | Twitter/X / Hacker News / Product Hunt / GitHub Trending / Reddit |
-| 互动指标 | Rich Text | 平台原生 metrics |
-| 原文内容 / 原文链接 / 原文作者/账号 | Rich Text / URL / Rich Text | 原始信息 |
-| 引用原文 / 引用作者 | Rich Text | Twitter quote tweet 时填充 |
-| 关键词/Tags | Multi-select | 自由标签 |
-| 采集日期 | Date | 写入时间 |
-
-页面正文（Step 2 追加）包含 callout（推荐理由 + 反差角度）+ 入门读者视角段落 + 独立开发者视角段落 + 视频脚本（适合视频时）。
+日常只需要记两个字段：「**内容阶段**」（今日选题 / 素材 / 选中待解读 / 解读完成，改成「选中待解读」即触发深度解读）和「**我的角度**」（你手写想法，AI 会围绕它展开）。
 
 ## 内容方法论
 
@@ -245,15 +178,3 @@ GitHub Search API 不支持带括号的 OR 表达式。`modules/sources/github_t
 ### Notion 字段历史命名
 
 `小白解读&搞钱脑洞` 是早期字段名，现在写入的是新版克制版入门读者解读。如需重命名，在 Notion UI 把字段改名即可（已有数据不丢失）。
-
-## API 依赖
-
-| 服务 | 用途 | 备注 |
-|------|------|------|
-| RapidAPI twitter241 | Twitter List 抓取 | 免费档可用 |
-| Hacker News Firebase | HN 列表与详情 | 免 Key |
-| Product Hunt GraphQL | 每日热门产品 | 需 OAuth Token |
-| GitHub Search API | 模拟 Trending | 免 Key（带 Token 提速） |
-| Reddit 公共 JSON | 多 subreddit | 免 Key |
-| MiniMax | LLM 评分 + 双线解读 | OpenAI 兼容（默认 `MiniMax-M2.7`） |
-| Notion API | 结构化沉淀 | 需 Integration + 共享数据库 |

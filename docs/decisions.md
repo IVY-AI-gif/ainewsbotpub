@@ -353,3 +353,28 @@ python main.py --legacy     # 兼容旧一步到位流程
 - 实测：官方博客 48h 窗口抓到 8 条（含 OpenAI 收购 Ona），HF Papers 10 篇中 5 篇过 55 分线
 - 官方 RSS 地址变更时 `_fetch_feed` 会 warning 降级，不阻断流程
 - 受影响代码：`modules/sources/official_blogs.py` / `modules/sources/hf_papers.py`（新增）/ `data_fetcher.py` / `topic_selector.py`（PR #8）
+
+---
+
+## 决策 13：文档去重——每个事实只住一个文档
+
+**状态**：✅ 已采用
+**日期**：2026-06-12
+
+### 背景
+字段表、环境变量、数据源说明曾同时存在于 README 和 REQUIREMENTS 两处（环境变量甚至三处，加 .env.example）。代码迭代时极易漏改其中一处——2026-06-12 当天就发生了 REQUIREMENTS 落后一整个架构版本的事故。对主要由 AI 维护的项目，过时文档比缺文档更危险（AI 会信任它）。
+
+### 决定
+四份文档各自分工，规格类事实只允许一个出处：
+
+- **README**：给人看的入口——是什么、快速开始、日常命令、故障排查。规格细节一律链接到 REQUIREMENTS，不复制
+- **REQUIREMENTS**：字段、环境变量、数据源参数的**唯一**规格出处（.env.example 作为模板例外保留变量名）
+- **docs/decisions.md**：只追加的决策记录
+- **CONTENT_GUIDE**：内容方法论，与代码无关
+
+另立一条反向原则：**不写复述代码的文档**（如 prompt 内容摘要），这类段落随代码必然过时，需要时直接看代码。
+
+### 后果
+- README 从 235 行减到 180 行，删去字段表 / 输出结构表 / API 依赖表
+- 维护新功能时文档改动点：README 一句话 + REQUIREMENTS 规格 + 本文件一条 ADR（如有决策）
+- 若未来把字段表加回 README，等于推翻本决策，请新增 ADR 说明理由
