@@ -283,3 +283,73 @@ python main.py --legacy     # 兼容旧一步到位流程
 - Notion 新增 5 个字段：一句话摘要 / 角度提示 / 我的角度 / 关联条目 / 内容阶段
 - 旧流程通过 `--legacy` 保留，不影响既有用法
 - `modules/ai_processor.py` 新增 `BRIEF_SYSTEM_PROMPT` / `DEEP_SYSTEM_PROMPT` 两套 prompt
+
+---
+
+## 决策 10：LLM 调用分批 + 入库前增量去重 + 多源并行抓取
+
+**状态**：✅ 已采用
+**日期**：2026-06-12
+
+### 背景
+三个独立的运行时问题：① 一次把 40-50 条候选塞给 LLM，输出超过 `max_tokens=16384` 被截断，整批 JSON 解析失败全部丢弃；② `item_id` 字段文档写着「用于去重」但从未使用，同一条目反复评分、反复入库，浪费 token 也污染素材库；③ 5 个数据源串行抓取，总耗时是各源之和。
+
+### 决定
+- 素材简报按 `BRIEF_BATCH_SIZE`（20）、深度解读按 `DEEP_BATCH_SIZE`（3）分批调用，单批失败只丢该批；批内编号（`original_item_index` / `related_items`）相对各批独立
+- 入库前查询 Notion 最近 `DEDUP_LOOKBACK_DAYS`（7）天的「原文链接」，已存在的 URL 在 LLM 调用**之前**跳过；同批内跨源重复按 url（兜底 source+item_id）去掉
+- 数据源用 `ThreadPoolExecutor` 并发抓取，HN 详情接口 8 线程并行
+
+### 后果
+- 实测：首跑 49 条入库，立即重跑全部去重、零 LLM 调用
+- 查询 Notion 去重失败时降级为「本次不去重」，不阻断流程
+- 受影响代码：`ai_processor.py` / `notion_writer.fetch_existing_urls` / `data_fetcher.py` / `sources/hackernews.py`（PR #6）
+
+---
+
+## 决策 11：加「每日选题卡」环节，机器只做到选题卡为止
+
+**状态**：✅ 已采用
+**日期**：2026-06-12
+
+### 背景
+素材库每天入库几十条二手转述，创作者打开 Notion 反而不知道写什么（选择瘫痪）；同一事件散落多条（ZeroLang 单日出现 4 次），最强的选题信号「多平台同现」被淹没。同时确立内容定位：小红书日更 + 公众号每周 2-3 篇实测长文（对标卡兹克路线）+ 视频号每周 1 条，三号吃同一条内容的不同切面。
+
+### 选项
+- A：全自动生成成稿（李自然 ai-digest 的「人只调算法不碰内容」路线）。优点：零人工；缺点：产出是无人格的搬运内容，且该生态位已被免费产品占据。
+- B：机器聚类 + 选题 + 行动指引，实测/截图/感受必须人工。优点：保住「一手体验」这个差异化核心；缺点：每天仍需人投入 20 分钟以上。
+
+### 决定
+选 B。流水线在 brief 和 deep 之间加 Step 1.5：聚类同一事件 → 按热度窗口 / 故事性 / 可实测性排序 → 输出最多 `TOPIC_CARDS_MAX`（3）张选题卡，每张含三平台吃法建议、各平台钩子、可勾选的实测待办清单。配套：`BRIEF_MIN_SCORE` 默认 0 → 55 过滤「信息待补充」类噪音。
+
+实现细节：选题卡写进同一个数据库（`内容阶段=今日选题`），不开新库；当天重跑先归档旧卡再写新卡（幂等）；卡基于「今天全部素材」而非本次新增，一天多跑给出全局最优。
+
+### 后果
+- 创作者的日常从「翻 50 行表格」变成「看 3 张卡选 1 张」
+- 选题卡刷新会顶掉当天早些时候的卡（设计行为：永远反映当天截至现在最值得写的）
+- 受影响代码：`modules/topic_selector.py`（新增）/ `notion_writer.py` / `main.py --cards-only`（PR #7）
+
+---
+
+## 决策 12：信源扩展只取李自然方法论的「信源层」，不取「全自动内容层」
+
+**状态**：✅ 已采用
+**日期**：2026-06-12
+
+### 背景
+对照 ai-digest.liziran.com / ai-brief.liziran.com 两篇方法论，本项目信源结构有两个缺口：① 没有官方第一手信源，OpenAI/DeepMind 等公告只能靠 HN/Twitter 转发间接到达（要过热度线，可能漏、必然晚）；② 没有论文信源。另注意到其论文版坚持「解读人工写」，与决策 11 的路线互相印证。
+
+### 选项
+- 论文源：直抓 arXiv（每天数百篇，噪音灾难）vs HF Daily Papers（社区投票已筛过一层，自带 upvotes 信号，免 Key）。
+- RSS 解析：引入 feedparser 依赖 vs stdlib `xml.etree` 手写 RSS 2.0 + Atom 双格式解析。
+
+### 决定
+- 新增 `official_blogs` 源：OpenAI / Google DeepMind / Google AI / Hugging Face 四个官方 RSS，48h 时间窗口。Anthropic 无官方 RSS（实测 404），其动态继续由 HN/Twitter 覆盖
+- 新增 `hf_papers` 源：HF Daily Papers API，`HF_PAPERS_MIN_UPVOTES`（5）票以下过滤
+- RSS 用 stdlib 解析，不加新依赖
+- 选题官防重复：把最近 3 天（**不含今天**——重跑时当天卡会被归档替换，避开它们会挤掉当天最佳选题）的选题卡标题喂给 prompt
+- brief prompt 补充两类新源的研判规则：官方公告看影响面；论文看「能否向非研究员讲明白、有无落地启发」，纯理论给低分
+
+### 后果
+- 实测：官方博客 48h 窗口抓到 8 条（含 OpenAI 收购 Ona），HF Papers 10 篇中 5 篇过 55 分线
+- 官方 RSS 地址变更时 `_fetch_feed` 会 warning 降级，不阻断流程
+- 受影响代码：`modules/sources/official_blogs.py` / `modules/sources/hf_papers.py`（新增）/ `data_fetcher.py` / `topic_selector.py`（PR #8）
