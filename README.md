@@ -65,6 +65,8 @@ ainewsbot/
 | Product Hunt | 每日热门产品 | `PRODUCTHUNT_TOKEN` | 15 |
 | GitHub Trending | 高 stars 增速、未商业化潜力项目 | 可选 `GITHUB_TOKEN` 提速 | 15 |
 | Reddit | 独立开发者社区 + 用户抱怨/痛点 | 免 Key（云 IP 易被 403） | 25（9 个 sub） |
+| 官方博客 | OpenAI / DeepMind / Google AI / HF 第一手发布 | 免 Key（RSS） | 每源 5（48h 内） |
+| HF Daily Papers | 社区投票筛过的论文 | 免 Key | 10（≥5 票） |
 
 **Reddit 默认订阅**：`SideProject` / `IndieHackers` / `SaaS` / `Entrepreneur` / `startups` / `ArtificialIntelligence` / `LocalLLaMA` / `ChatGPT` / `ProductManagement`
 

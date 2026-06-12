@@ -34,6 +34,8 @@ SOURCE_LABELS = {
     "producthunt": "Product Hunt",
     "github": "GitHub Trending",
     "reddit": "Reddit",
+    "official_blogs": "官方博客",
+    "hf_papers": "HF Papers",
 }
 
 

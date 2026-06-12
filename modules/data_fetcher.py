@@ -16,7 +16,15 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
-from .sources import twitter, hackernews, producthunt, github_trending, reddit
+from .sources import (
+    github_trending,
+    hackernews,
+    hf_papers,
+    official_blogs,
+    producthunt,
+    reddit,
+    twitter,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +35,14 @@ SOURCE_REGISTRY: dict[str, Callable[[], list[dict]]] = {
     "producthunt": producthunt.fetch,
     "github": github_trending.fetch,
     "reddit": reddit.fetch,
+    "official_blogs": official_blogs.fetch,
+    "hf_papers": hf_papers.fetch,
 }
 
-DEFAULT_ENABLED = ["twitter", "hackernews", "producthunt", "github", "reddit"]
+DEFAULT_ENABLED = [
+    "twitter", "hackernews", "producthunt", "github", "reddit",
+    "official_blogs", "hf_papers",
+]
 
 
 def fetch_all() -> list[dict]:
