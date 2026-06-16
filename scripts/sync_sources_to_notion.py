@@ -25,13 +25,12 @@ CATEGORY = {
                   "DrJimFan", "AmandaAskell", "lexfridman"],
     "研究 / 工程 / Prompt": ["_akhaliq", "goodside", "simonw", "swyx"],
     "爆料 / 实测 / 资讯": ["elder_plinius", "btibor91", "testingcatalog",
-                     "alexalbert__", "rowancheung"],
+                     "alexalbert__", "rowancheung", "lydiahallie"],
     "中文 AI 圈": ["Khazix0918", "op7418", "dotey", "vista8", "nateleex",
                "FinanceYF5", "onenewbite", "AI_Jasonyu", "wangray",
                "bourneliu66", "tualatrix", "iamluokai", "JefferyTatsuya"],
     "独立开发 / 出海": ["levelsio", "tdinh_me", "arvidkahl", "randyloop",
                   "dannypostma", "steipete", "moltbook"],
-    "待确认 / 新发现": ["lydiahallie", "StephanieLink_X"],
 }
 
 # 建议补充的一手爆料源（仅写入名单文档，加进 List 需用户在 X 上操作）
