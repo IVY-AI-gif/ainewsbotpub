@@ -24,6 +24,8 @@ CATEGORY = {
                   "ilyasut", "karpathy", "gdb", "sama", "elonmusk",
                   "DrJimFan", "AmandaAskell", "lexfridman"],
     "研究 / 工程 / Prompt": ["_akhaliq", "goodside", "simonw", "swyx"],
+    "爆料 / 实测 / 资讯": ["elder_plinius", "btibor91", "testingcatalog",
+                     "alexalbert__", "rowancheung"],
     "中文 AI 圈": ["Khazix0918", "op7418", "dotey", "vista8", "nateleex",
                "FinanceYF5", "onenewbite", "AI_Jasonyu", "wangray",
                "bourneliu66", "tualatrix", "iamluokai", "JefferyTatsuya"],
@@ -33,13 +35,8 @@ CATEGORY = {
 }
 
 # 建议补充的一手爆料源（仅写入名单文档，加进 List 需用户在 X 上操作）
-RECOMMEND = [
-    ("@elder_plinius", "Pliny — 越狱 / 泄露系统 prompt 代表人物（如 Fable 5 轻量版那类）"),
-    ("@btibor91", "Tibor Blaho — 专扒各家未发布功能 / 内部邮件（Claude 要身份证那类爆料源）"),
-    ("@testingcatalog", "新功能抢先实测 / 截图"),
-    ("@alexalbert__", "Alex Albert — Anthropic 开发者关系，Claude 动态第一口径"),
-    ("@rowancheung", "Rowan Cheung — The Rundown AI，每日高质量 AI 资讯聚合"),
-]
+# 之前推荐的 5 个已于 2026-06-15 加入 List，故清空。
+RECOMMEND: list[tuple[str, str]] = []
 
 
 def _h2(text):
@@ -93,13 +90,11 @@ def main():
         for m in leftover:
             blocks.append(_bullet(f"@{m['handle']} — {m['name']}"))
 
-    blocks.append(_h2("⭐ 建议补充（一手爆料 / 实测源）"))
-    blocks.append(_p("加进 List 需你在 X 上手动操作；确认是本人后告诉我，我来补名片。"))
-    for handle, desc in RECOMMEND:
-        blocks.append(_bullet(f"{handle} — {desc}"))
-
-    blocks.append(_h2("⚠️ 已失效 / 已移出"))
-    blocks.append(_bullet("@DrJimFanchat（Jim Fan 个人号）已不在 List，主号 @DrJimFan 仍在。"))
+    if RECOMMEND:
+        blocks.append(_h2("⭐ 建议补充（一手爆料 / 实测源）"))
+        blocks.append(_p("加进 List 需你在 X 上手动操作；确认是本人后告诉我，我来补名片。"))
+        for handle, desc in RECOMMEND:
+            blocks.append(_bullet(f"{handle} — {desc}"))
 
     n = Client(auth=os.getenv("NOTION_API_KEY"))
 

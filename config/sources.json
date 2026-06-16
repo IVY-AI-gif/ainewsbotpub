@@ -219,6 +219,31 @@
       "handle": "sama",
       "name": "Sam Altman",
       "note": "AI is cool i guess"
+    },
+    {
+      "handle": "elder_plinius",
+      "name": "Pliny the Liberator",
+      "note": "越狱 / 泄露各家新模型系统 prompt 的代表人物，一手"
+    },
+    {
+      "handle": "btibor91",
+      "name": "Tibor Blaho",
+      "note": "专扒各家未发布功能 / 内部邮件，AI 爆料常见源头"
+    },
+    {
+      "handle": "testingcatalog",
+      "name": "TestingCatalog",
+      "note": "AI 新功能抢先实测与截图"
+    },
+    {
+      "handle": "alexalbert__",
+      "name": "Alex Albert",
+      "note": "Anthropic 开发者关系，Claude 动态第一口径"
+    },
+    {
+      "handle": "rowancheung",
+      "name": "Rowan Cheung",
+      "note": "The Rundown AI 创始人，每日高质量 AI 资讯聚合"
     }
   ]
 }
